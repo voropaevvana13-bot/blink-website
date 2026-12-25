@@ -531,7 +531,6 @@ async function showPanelForSession(session) {
     const result = await callStorage("is-admin", {}, session.access_token);
     loginBox.hidden = result.isAdmin === true;
     adminPanel.hidden = result.isAdmin !== true;
-    if (!result.isAdmin) await supabase.auth.signOut();
   } catch (error) {
     loginBox.hidden = false;
     adminPanel.hidden = true;

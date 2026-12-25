@@ -417,6 +417,7 @@ footer {
         <div><h3>Добавить композицию</h3><p class="admin-muted">Загрузка файла и публикация в каталоге.</p></div>
         <button id="logout-button" class="button secondary" type="button">Выйти</button>
       </div>
+      <p id="b2-connection-status" class="admin-muted" role="status" aria-live="polite"></p>
       <form id="track-form" class="admin-form">
         <label>Название трека<input id="track-title" maxlength="200" required></label>
         <label>Исполнители <span class="admin-muted">(несколько через запятую)</span><input id="track-artists" placeholder="Исполнитель 1, Исполнитель 2" required></label>
@@ -579,6 +580,19 @@ async function showPanelForSession(session) {
     }
 
     adminPanel.hidden = false;
+
+    const b2Status = document.getElementById("b2-connection-status");
+    b2Status.textContent = "Проверяю подключение хранилища...";
+    try {
+      await callStorage("configure-upload-cors", {}, session.access_token);
+      b2Status.textContent = "Хранилище готово принимать файлы с этого сайта.";
+      b2Status.style.color = "#71d99a";
+    } catch (storageError) {
+      b2Status.textContent = "Не удалось настроить загрузку в хранилище: " +
+        (storageError.message || "проверь настройки B2.");
+      b2Status.style.color = "#ff737d";
+    }
+
     return true;
   } catch (error) {
     message.className = "auth-message error";
@@ -873,11 +887,17 @@ async function requestUpload(file, folder, token, contentType) {
     fileSize: file.size
   }, token);
 
-  const uploadResponse = await fetch(signed.uploadUrl, {
-    method: "PUT",
-    headers: { "Content-Type": contentType },
-    body: file
-  });
+  let uploadResponse;
+  try {
+    uploadResponse = await fetch(signed.uploadUrl, {
+      method: "PUT",
+      headers: { "Content-Type": contentType },
+      body: file
+    });
+  } catch (error) {
+    throw new Error("Backblaze B2 не принял браузерный запрос. Проверь CORS-разрешение для https://blink.pntr.dev (метод PUT и заголовок Content-Type). Детали: " +
+      (error?.message || "Failed to fetch"));
+  }
   if (!uploadResponse.ok) {
     throw new Error("Не удалось загрузить " +
       (folder === "tracks" ? "аудиофайл" : "обложку") +

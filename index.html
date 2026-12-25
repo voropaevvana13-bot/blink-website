@@ -851,20 +851,37 @@ document.getElementById("apply-cover-crop").addEventListener("click", () => {
   }, "image/webp", 0.92);
 });
 
-async function requestUpload(file, folder, token) {
+function getCanonicalContentType(file, folder) {
+  const extension = file.name.split(".").pop()?.toLowerCase() || "";
+  const types = folder === "tracks"
+    ? { mp3: "audio/mpeg", m4a: "audio/mp4", aac: "audio/aac", flac: "audio/flac" }
+    : { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp" };
+
+  const contentType = types[extension];
+  if (!contentType) {
+    const allowed = folder === "tracks" ? "MP3, M4A, AAC или FLAC" : "JPEG, PNG или WebP";
+    throw new Error((folder === "tracks" ? "Аудиофайл" : "Обложка") +
+      " «" + file.name + "» не поддерживается. Допустимые форматы: " + allowed + ".");
+  }
+  return contentType;
+}
+
+async function requestUpload(file, folder, token, contentType) {
   const signed = await callStorage("create-upload", {
     folder,
-    contentType: file.type,
+    contentType,
     fileSize: file.size
   }, token);
 
   const uploadResponse = await fetch(signed.uploadUrl, {
     method: "PUT",
-    headers: { "Content-Type": file.type },
+    headers: { "Content-Type": contentType },
     body: file
   });
   if (!uploadResponse.ok) {
-    throw new Error("Не удалось загрузить файл в B2: " + uploadResponse.status);
+    throw new Error("Не удалось загрузить " +
+      (folder === "tracks" ? "аудиофайл" : "обложку") +
+      " в B2: HTTP " + uploadResponse.status);
   }
   return signed.key;
 }
@@ -893,20 +910,25 @@ document.getElementById("track-form").addEventListener("submit", async (event) =
     const cover = selectedCover ? croppedCoverFile : null;
     if (selectedCover && !cover) throw new Error("Сначала настрой обрезку обложки.");
 
-    if (!title || !artists.length || !audio) throw new Error("Заполни название, исполнителя и выбери MP3.");
+    if (!title || !artists.length || !audio) throw new Error("Заполни название, исполнителя и выбери аудиофайл.");
     if (audio.size > 100 * 1024 * 1024) throw new Error("Аудиофайл больше 100 МБ.");
     if (cover && cover.size > 15 * 1024 * 1024) throw new Error("Обложка больше 15 МБ.");
+
+    // Browser MIME values can be empty or inconsistent. Trust the supported extension
+    // and use the exact same canonical type for signing and the B2 PUT request.
+    const audioContentType = getCanonicalContentType(audio, "tracks");
+    const coverContentType = cover ? getCanonicalContentType(cover, "covers") : null;
 
     progress.textContent = "Проверяю доступ...";
     const check = await callStorage("is-admin", {}, token);
     if (!check.isAdmin) throw new Error("Не удалось выполнить загрузку.");
 
     progress.textContent = "Загружаю аудио в Backblaze B2...";
-    audioKey = await requestUpload(audio, "tracks", token);
+    audioKey = await requestUpload(audio, "tracks", token, audioContentType);
 
     if (cover) {
       progress.textContent = "Загружаю обложку в Backblaze B2...";
-      coverKey = await requestUpload(cover, "covers", token);
+      coverKey = await requestUpload(cover, "covers", token, coverContentType);
     }
 
     progress.textContent = "Публикую трек в каталоге Blink...";

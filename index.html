@@ -380,12 +380,12 @@ footer {
   </p>
 </section>
 
-<!-- Blink Admin -->
+<!-- Library management area -->
 <section id="admin" class="admin-section">
   <div class="admin-shell">
     <div class="admin-heading">
       <span class="tag">BLINK CONTROL CENTER</span>
-      <h2 class="section-title">Панель <span style="color:var(--red)">администратора</span></h2>
+      <h2 class="section-title">Музыкальная библиотека</h2>
       <p class="section-description">Управление музыкальным каталогом Blink.</p>
     </div>
 
@@ -436,7 +436,7 @@ footer {
 
     <div id="auth-register-card" class="auth-card" hidden>
       <h3>Создать аккаунт</h3>
-      <p class="auth-help">Регистрация бесплатная. Она создаёт обычный аккаунт Blink и не даёт прав администратора.</p>
+      <p class="auth-help">Создай аккаунт, чтобы пользоваться Blink.</p>
       <form id="register-form" class="auth-form">
         <label>Email<input id="register-email" type="email" autocomplete="email" required></label>
         <label>Пароль<input id="register-password" type="password" autocomplete="new-password" minlength="8" required></label>
@@ -514,8 +514,8 @@ async function showPanelForSession(session) {
 
   if (!session) {
     message.className = "auth-message error";
-    message.textContent = "Для доступа к панели требуется войти в аккаунт администратора.";
-    location.hash = "#login";
+    message.textContent = "Страница недоступна.";
+    location.hash = "";
     return false;
   }
 
@@ -525,8 +525,8 @@ async function showPanelForSession(session) {
     const result = await callStorage("is-admin", {}, session.access_token);
     if (result.isAdmin !== true) {
       message.className = "auth-message error";
-      message.textContent = "У этого аккаунта нет прав администратора.";
-      location.hash = "#login";
+      message.textContent = "Страница недоступна.";
+      location.hash = "";
       return false;
     }
 
@@ -534,8 +534,8 @@ async function showPanelForSession(session) {
     return true;
   } catch (error) {
     message.className = "auth-message error";
-    message.textContent = error.message || "Не удалось проверить права аккаунта.";
-    location.hash = "#login";
+    message.textContent = error.message || "Страница недоступна.";
+    location.hash = "";
     return false;
   }
 }
@@ -690,9 +690,9 @@ document.getElementById("track-form").addEventListener("submit", async (event) =
     if (audio.size > 100 * 1024 * 1024) throw new Error("Аудиофайл больше 100 МБ.");
     if (cover && cover.size > 15 * 1024 * 1024) throw new Error("Обложка больше 15 МБ.");
 
-    progress.textContent = "Проверка прав администратора...";
+    progress.textContent = "Проверяю доступ...";
     const check = await callStorage("is-admin", {}, token);
-    if (!check.isAdmin) throw new Error("У этого аккаунта нет прав администратора.");
+    if (!check.isAdmin) throw new Error("Не удалось выполнить загрузку.");
 
     progress.textContent = "Загружаю аудио в Backblaze B2...";
     audioKey = await requestUpload(audio, "tracks", token);

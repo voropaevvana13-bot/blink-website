@@ -296,6 +296,28 @@ footer {
 .admin-success{color:#71d99a;font-size:13px;min-height:16px}
 @media(max-width:600px){.admin-card{padding:20px}.admin-grid{grid-template-columns:1fr}.admin-panel-top{align-items:flex-start;flex-direction:column}}
 
+.cover-ready{display:flex;align-items:center;gap:14px;padding:12px;border:1px solid #3a3a3a;border-radius:12px;background:#111}
+.cover-ready[hidden],.cover-crop-modal[hidden]{display:none!important}
+.cover-ready img{width:72px;height:72px;object-fit:cover;border-radius:8px;background:#090909}
+.cover-ready>div{flex:1;min-width:0}
+.cover-ready strong{display:block;margin-bottom:4px;font-size:14px}
+.cover-ready .button{padding:10px 13px;font-size:12px}
+.cover-crop-modal{position:fixed;inset:0;z-index:1000;background:rgba(0,0,0,.84);backdrop-filter:blur(8px);display:flex;align-items:center;justify-content:center;padding:20px}
+.cover-crop-dialog{width:min(100%,680px);max-height:calc(100vh - 40px);overflow:auto;background:#181818;border:1px solid #414141;border-radius:18px;padding:22px;box-shadow:0 24px 80px rgba(0,0,0,.55)}
+.cover-crop-header{display:flex;justify-content:space-between;align-items:flex-start;gap:18px;margin-bottom:18px}
+.cover-crop-header h3{margin:0 0 7px;font-size:22px}
+.crop-close{width:36px;height:36px;flex:none;border:1px solid #444;border-radius:50%;background:#242424;color:#fff;font-size:25px;line-height:1;cursor:pointer}
+.cover-crop-stage{width:100%;height:min(55vh,460px);min-height:240px;background:#080808;border-radius:10px;overflow:hidden}
+.cover-crop-stage img{display:block;max-width:100%;max-height:100%}
+.cover-crop-stage .cropper-container{width:100%!important;height:100%!important}
+.cover-crop-stage .cropper-view-box,.cover-crop-stage .cropper-face{border-radius:0}
+.cover-crop-controls{display:flex;align-items:center;justify-content:center;gap:14px;margin:17px 0}
+.crop-zoom{min-width:42px;padding:8px 13px;font-size:20px}
+.crop-ratio{margin-left:10px;padding:6px 10px;border:1px solid #454545;border-radius:7px;color:#aaa;font-size:12px}
+.cover-crop-actions{display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap}
+@media(max-width:600px){.cover-crop-modal{padding:10px}.cover-crop-dialog{padding:16px;max-height:calc(100vh - 20px)}.cover-crop-stage{height:48vh;min-height:220px}.cover-ready{flex-wrap:wrap}.cover-ready .button{width:100%}.cover-crop-actions .button{flex:1;text-align:center}}
+
+
 .auth-section{display:none;min-height:calc(100vh - 78px);padding:90px 20px;background:#0d0d0d;border-top:1px solid #242424}
 .auth-shell{max-width:500px;margin:0 auto}
 .auth-heading{text-align:center;margin-bottom:30px}
@@ -715,11 +737,15 @@ function openCoverCropEditor(file) {
   if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
     uploadError.textContent = "Выбери изображение JPEG, PNG или WebP.";
     coverInput.value = "";
+    croppedCoverFile = null;
+    coverReady.hidden = true;
     return;
   }
   if (file.size > 15 * 1024 * 1024) {
     uploadError.textContent = "Обложка больше 15 МБ.";
     coverInput.value = "";
+    croppedCoverFile = null;
+    coverReady.hidden = true;
     return;
   }
 
@@ -761,6 +787,9 @@ coverInput.addEventListener("change", () => {
     discardCoverSelection();
     return;
   }
+
+  croppedCoverFile = null;
+  coverReady.hidden = true;
   if (croppedPreviewUrl) {
     URL.revokeObjectURL(croppedPreviewUrl);
     croppedPreviewUrl = null;
@@ -772,6 +801,9 @@ document.getElementById("cover-zoom-in").addEventListener("click", () => coverCr
 document.getElementById("cover-zoom-out").addEventListener("click", () => coverCropper?.zoom(-0.1));
 document.getElementById("close-cover-crop").addEventListener("click", discardCoverSelection);
 document.getElementById("cancel-cover-crop").addEventListener("click", discardCoverSelection);
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !cropModal.hidden) discardCoverSelection();
+});
 document.getElementById("edit-cover-button").addEventListener("click", () => {
   const file = coverInput.files[0];
   if (file) openCoverCropEditor(file);

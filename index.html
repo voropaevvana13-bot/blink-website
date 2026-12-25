@@ -317,6 +317,7 @@ footer {
 @media(max-width:600px){.auth-section{padding:65px 16px}.auth-card{padding:22px}header{gap:12px}nav{gap:10px;flex-wrap:wrap;justify-content:flex-end}}
 
 </style>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cropperjs@1.6.2/dist/cropper.min.css">
 </head>
 
 <body>
@@ -404,6 +405,30 @@ footer {
         </div>
         <label>Аудиофайл (MP3, M4A, AAC или FLAC)<input id="track-audio" type="file" accept=".mp3,.m4a,.aac,.flac,audio/mpeg,audio/mp4,audio/aac,audio/flac" required></label>
         <label>Обложка (JPEG, PNG или WebP)<input id="track-cover" type="file" accept="image/jpeg,image/png,image/webp"></label>
+        <div id="cover-ready" class="cover-ready" hidden>
+          <img id="cover-ready-image" alt="Предпросмотр готовой обложки">
+          <div><strong>Обложка подготовлена</strong><p class="admin-muted">В B2 загрузится обрезанная квадратная версия.</p></div>
+          <button id="edit-cover-button" class="button secondary" type="button">Изменить обрезку</button>
+        </div>
+        <div id="cover-crop-modal" class="cover-crop-modal" hidden>
+          <div class="cover-crop-dialog" role="dialog" aria-modal="true" aria-labelledby="cover-crop-title">
+            <div class="cover-crop-header">
+              <div><h3 id="cover-crop-title">Настроить обложку</h3><p class="admin-muted">Перетаскивай изображение и приближай, чтобы выбрать нужную область.</p></div>
+              <button id="close-cover-crop" class="crop-close" type="button" aria-label="Закрыть">×</button>
+            </div>
+            <div class="cover-crop-stage"><img id="cover-crop-image" alt="Выбранная обложка для обрезки"></div>
+            <div class="cover-crop-controls">
+              <button id="cover-zoom-out" class="button secondary crop-zoom" type="button" aria-label="Уменьшить">−</button>
+              <span class="admin-muted">Масштаб</span>
+              <button id="cover-zoom-in" class="button secondary crop-zoom" type="button" aria-label="Увеличить">+</button>
+              <span class="crop-ratio">1:1</span>
+            </div>
+            <div class="cover-crop-actions">
+              <button id="cancel-cover-crop" class="button secondary" type="button">Отмена</button>
+              <button id="apply-cover-crop" class="button primary" type="button">Применить обрезку</button>
+            </div>
+          </div>
+        </div>
         <div id="upload-progress" class="admin-muted" aria-live="polite"></div>
         <button id="publish-button" class="button primary" type="submit">Загрузить и опубликовать</button>
         <p id="upload-error" class="admin-error" role="alert"></p>
@@ -462,6 +487,7 @@ footer {
 
 <script type="module">
 import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm";
+import Cropper from "https://cdn.jsdelivr.net/npm/cropperjs@1.6.2/+esm";
 
 // Only the public publishable key belongs in the browser. Secret keys stay in Edge Function.
 const SUPABASE_URL = "https://uissrxbtgiquxwfyiphp.supabase.co";
@@ -646,6 +672,153 @@ document.getElementById("logout-button").addEventListener("click", async () => {
   await showPanelForSession(null);
 });
 
+
+const coverInput = document.getElementById("track-cover");
+const cropModal = document.getElementById("cover-crop-modal");
+const cropImage = document.getElementById("cover-crop-image");
+const coverReady = document.getElementById("cover-ready");
+const coverReadyImage = document.getElementById("cover-ready-image");
+let coverCropper = null;
+let croppedCoverFile = null;
+let cropSourceUrl = null;
+let croppedPreviewUrl = null;
+
+function clearCoverCropper() {
+  if (coverCropper) {
+    coverCropper.destroy();
+    coverCropper = null;
+  }
+  if (cropSourceUrl) {
+    URL.revokeObjectURL(cropSourceUrl);
+    cropSourceUrl = null;
+  }
+}
+
+function hideCoverCropModal() {
+  cropModal.hidden = true;
+  clearCoverCropper();
+}
+
+function discardCoverSelection() {
+  hideCoverCropModal();
+  coverInput.value = "";
+  croppedCoverFile = null;
+  coverReady.hidden = true;
+  if (croppedPreviewUrl) {
+    URL.revokeObjectURL(croppedPreviewUrl);
+    croppedPreviewUrl = null;
+  }
+}
+
+function openCoverCropEditor(file) {
+  if (!file) return;
+  if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+    uploadError.textContent = "Выбери изображение JPEG, PNG или WebP.";
+    coverInput.value = "";
+    return;
+  }
+  if (file.size > 15 * 1024 * 1024) {
+    uploadError.textContent = "Обложка больше 15 МБ.";
+    coverInput.value = "";
+    return;
+  }
+
+  uploadError.textContent = "";
+  croppedCoverFile = null;
+  coverReady.hidden = true;
+  clearCoverCropper();
+  cropModal.hidden = false;
+  cropSourceUrl = URL.createObjectURL(file);
+
+  cropImage.onload = () => {
+    if (coverCropper) coverCropper.destroy();
+    coverCropper = new Cropper(cropImage, {
+      aspectRatio: 1,
+      viewMode: 1,
+      dragMode: "move",
+      autoCropArea: 0.82,
+      responsive: true,
+      background: false,
+      guides: true,
+      center: true,
+      movable: true,
+      zoomable: true,
+      zoomOnWheel: true,
+      zoomOnTouch: true,
+      rotatable: false,
+      scalable: false,
+      toggleDragModeOnDblclick: false,
+      minCropBoxWidth: 80,
+      minCropBoxHeight: 80
+    });
+  };
+  cropImage.src = cropSourceUrl;
+}
+
+coverInput.addEventListener("change", () => {
+  const file = coverInput.files[0];
+  if (!file) {
+    discardCoverSelection();
+    return;
+  }
+  if (croppedPreviewUrl) {
+    URL.revokeObjectURL(croppedPreviewUrl);
+    croppedPreviewUrl = null;
+  }
+  openCoverCropEditor(file);
+});
+
+document.getElementById("cover-zoom-in").addEventListener("click", () => coverCropper?.zoom(0.1));
+document.getElementById("cover-zoom-out").addEventListener("click", () => coverCropper?.zoom(-0.1));
+document.getElementById("close-cover-crop").addEventListener("click", discardCoverSelection);
+document.getElementById("cancel-cover-crop").addEventListener("click", discardCoverSelection);
+document.getElementById("edit-cover-button").addEventListener("click", () => {
+  const file = coverInput.files[0];
+  if (file) openCoverCropEditor(file);
+});
+
+document.getElementById("apply-cover-crop").addEventListener("click", () => {
+  if (!coverCropper) return;
+
+  const cropData = coverCropper.getData(true);
+  const outputSize = Math.max(1, Math.min(1200, Math.round(cropData.width)));
+  const canvas = coverCropper.getCroppedCanvas({
+    width: outputSize,
+    height: outputSize,
+    imageSmoothingEnabled: true,
+    imageSmoothingQuality: "high",
+    fillColor: "#090909"
+  });
+
+  if (!canvas) {
+    uploadError.textContent = "Не удалось обработать обложку. Выбери другое изображение.";
+    return;
+  }
+
+  canvas.toBlob((blob) => {
+    if (!blob) {
+      uploadError.textContent = "Браузер не смог подготовить обложку.";
+      return;
+    }
+
+    const extension = blob.type === "image/webp" ? "webp" :
+      blob.type === "image/jpeg" ? "jpg" : "png";
+    const mimeType = blob.type || "image/png";
+    const baseName = (coverInput.files[0]?.name || "blink-cover").replace(/\.[^.]+$/, "");
+    croppedCoverFile = new File([blob], baseName + "-cover." + extension, {
+      type: mimeType,
+      lastModified: Date.now()
+    });
+
+    if (croppedPreviewUrl) URL.revokeObjectURL(croppedPreviewUrl);
+    croppedPreviewUrl = URL.createObjectURL(croppedCoverFile);
+    coverReadyImage.src = croppedPreviewUrl;
+    coverReady.hidden = false;
+    uploadError.textContent = "";
+    hideCoverCropModal();
+  }, "image/webp", 0.92);
+});
+
 async function requestUpload(file, folder, token) {
   const signed = await callStorage("create-upload", {
     folder,
@@ -684,7 +857,9 @@ document.getElementById("track-form").addEventListener("submit", async (event) =
     const releaseYear = document.getElementById("track-year").value;
     const genre = document.getElementById("track-genre").value.trim();
     const audio = document.getElementById("track-audio").files[0];
-    const cover = document.getElementById("track-cover").files[0];
+    const selectedCover = document.getElementById("track-cover").files[0];
+    const cover = selectedCover ? croppedCoverFile : null;
+    if (selectedCover && !cover) throw new Error("Сначала настрой обрезку обложки.");
 
     if (!title || !artists.length || !audio) throw new Error("Заполни название, исполнителя и выбери MP3.");
     if (audio.size > 100 * 1024 * 1024) throw new Error("Аудиофайл больше 100 МБ.");
@@ -716,6 +891,7 @@ document.getElementById("track-form").addEventListener("submit", async (event) =
 
     uploadSuccess.textContent = "Трек успешно опубликован в каталоге Blink.";
     document.getElementById("track-form").reset();
+    discardCoverSelection();
     progress.textContent = "";
   } catch (error) {
     uploadError.textContent = error.message || "Неизвестная ошибка загрузки.";

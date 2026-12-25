@@ -329,7 +329,7 @@ footer {
     <a href="#about">О проекте</a>
     <a href="/#login">Войти</a>
     <a href="/#register">Регистрация</a>
-    <a href="/#admin">Администратор</a>
+
   </nav>
 </header>
 
@@ -387,17 +387,6 @@ footer {
       <span class="tag">BLINK CONTROL CENTER</span>
       <h2 class="section-title">Панель <span style="color:var(--red)">администратора</span></h2>
       <p class="section-description">Управление музыкальным каталогом Blink.</p>
-    </div>
-
-    <div id="admin-login" class="admin-card">
-      <h3>Вход администратора</h3>
-      <p class="admin-muted">Войди через аккаунт администратора Blink.</p>
-      <form id="login-form" class="admin-form">
-        <label>Email<input id="login-email" type="email" autocomplete="username" required></label>
-        <label>Пароль<input id="login-password" type="password" autocomplete="current-password" required></label>
-        <button class="button primary" type="submit">Войти</button>
-        <p id="login-error" class="admin-error" role="alert"></p>
-      </form>
     </div>
 
     <div id="admin-panel" class="admin-card" hidden>
@@ -484,9 +473,9 @@ const adminSection = document.getElementById("admin");
 const authSection = document.getElementById("auth");
 const authLoginCard = document.getElementById("auth-login-card");
 const authRegisterCard = document.getElementById("auth-register-card");
-const loginBox = document.getElementById("admin-login");
+
 const adminPanel = document.getElementById("admin-panel");
-const loginError = document.getElementById("login-error");
+
 const uploadError = document.getElementById("upload-error");
 const uploadSuccess = document.getElementById("upload-success");
 const progress = document.getElementById("upload-progress");
@@ -494,9 +483,7 @@ const publishButton = document.getElementById("publish-button");
 
 function showAdmin(isVisible) {
   adminSection.style.display = isVisible ? "block" : "none";
-  if (!isVisible) return;
-  loginBox.hidden = false;
-  adminPanel.hidden = true;
+  if (isVisible) adminPanel.hidden = true;
 }
 
 async function currentSession() {
@@ -522,19 +509,34 @@ async function callStorage(action, payload, token) {
 }
 
 async function showPanelForSession(session) {
+  adminPanel.hidden = true;
+  const message = document.getElementById("public-login-message");
+
   if (!session) {
-    loginBox.hidden = false;
-    adminPanel.hidden = true;
-    return;
+    message.className = "auth-message error";
+    message.textContent = "Для доступа к панели требуется войти в аккаунт администратора.";
+    location.hash = "#login";
+    return false;
   }
+
   try {
+    // The Edge Function compares the verified user ID with BLINK_ADMIN_UID.
+    // No administrator flag or secret is stored in the browser.
     const result = await callStorage("is-admin", {}, session.access_token);
-    loginBox.hidden = result.isAdmin === true;
-    adminPanel.hidden = result.isAdmin !== true;
+    if (result.isAdmin !== true) {
+      message.className = "auth-message error";
+      message.textContent = "У этого аккаунта нет прав администратора.";
+      location.hash = "#login";
+      return false;
+    }
+
+    adminPanel.hidden = false;
+    return true;
   } catch (error) {
-    loginBox.hidden = false;
-    adminPanel.hidden = true;
-    loginError.textContent = error.message;
+    message.className = "auth-message error";
+    message.textContent = error.message || "Не удалось проверить права аккаунта.";
+    location.hash = "#login";
+    return false;
   }
 }
 
@@ -557,19 +559,33 @@ window.addEventListener("hashchange", renderRoute);
 document.getElementById("public-login-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const message = document.getElementById("public-login-message");
+  const button = event.currentTarget.querySelector('button[type="submit"]');
   message.className = "auth-message";
   message.textContent = "Выполняю вход...";
-  const { error } = await supabase.auth.signInWithPassword({
-    email: document.getElementById("public-login-email").value.trim(),
-    password: document.getElementById("public-login-password").value
-  });
-  if (error) {
-    message.classList.add("error");
-    message.textContent = error.message;
-    return;
+  button.disabled = true;
+
+  try {
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email: document.getElementById("public-login-email").value.trim(),
+      password: document.getElementById("public-login-password").value
+    });
+    if (error) throw error;
+
+    const role = await callStorage("is-admin", {}, data.session.access_token);
+    if (role.isAdmin === true) {
+      message.className = "auth-message success";
+      message.textContent = "Вход выполнен.";
+      location.hash = "#admin";
+    } else {
+      message.className = "auth-message success";
+      message.textContent = "Вход выполнен. Аккаунт Blink подключён.";
+    }
+  } catch (error) {
+    message.className = "auth-message error";
+    message.textContent = error.message || "Не удалось выполнить вход.";
+  } finally {
+    button.disabled = false;
   }
-  message.classList.add("success");
-  message.textContent = "Вход выполнен. Аккаунт Blink подключён.";
 });
 
 document.getElementById("register-form").addEventListener("submit", async (event) => {
@@ -620,21 +636,6 @@ document.getElementById("register-form").addEventListener("submit", async (event
     button.disabled = false;
     button.textContent = "Зарегистрироваться";
   }
-});
-
-document.getElementById("login-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  loginError.textContent = "";
-  const { data, error } = await supabase.auth.signInWithPassword({
-    email: document.getElementById("login-email").value.trim(),
-    password: document.getElementById("login-password").value
-  });
-  if (error) {
-    loginError.textContent = error.message;
-    return;
-  }
-  await showPanelForSession(data.session);
-  if (!adminPanel.hidden) loginError.textContent = "";
 });
 
 document.getElementById("logout-button").addEventListener("click", async () => {

@@ -318,7 +318,7 @@ footer {
 @media(max-width:600px){.cover-crop-modal{padding:10px}.cover-crop-dialog{padding:16px;max-height:calc(100vh - 20px)}.cover-crop-stage{height:48vh;min-height:220px}.cover-ready{flex-wrap:wrap}.cover-ready .button{width:100%}.cover-crop-actions .button{flex:1;text-align:center}}
 
 
-.auth-section{display:none;min-height:calc(100vh - 78px);padding:90px 20px;background:#0d0d0d;border-top:1px solid #242424}
+.auth-section{display:none;min-height:calc(100vh - 78px);padding:90px 20px;background:#0d0d0d;border-top:1px solid #242424;scroll-margin-top:90px}
 .auth-shell{max-width:500px;margin:0 auto}
 .auth-heading{text-align:center;margin-bottom:30px}
 .auth-heading .section-title{margin-top:22px}
@@ -350,8 +350,8 @@ footer {
   <nav>
     <a href="#features">Возможности</a>
     <a href="#about">О проекте</a>
-    <a href="/#login">Войти</a>
-    <a href="/#register">Регистрация</a>
+    <a href="#login">Войти</a>
+    <a href="#register">Регистрация</a>
 
   </nav>
 </header>
@@ -479,7 +479,7 @@ footer {
         <button class="button primary" type="submit">Войти</button>
         <p id="public-login-message" class="auth-message" role="status" aria-live="polite"></p>
       </form>
-      <p class="auth-switch">Нет аккаунта? <a href="/#register">Зарегистрироваться</a></p>
+      <p class="auth-switch">Нет аккаунта? <a href="#register">Зарегистрироваться</a></p>
     </div>
 
     <div id="auth-register-card" class="auth-card" hidden>
@@ -493,7 +493,7 @@ footer {
         <button id="register-button" class="button primary" type="submit">Зарегистрироваться</button>
         <p id="register-message" class="auth-message" role="status" aria-live="polite"></p>
       </form>
-      <p class="auth-switch">Уже есть аккаунт? <a href="/#login">Войти</a></p>
+      <p class="auth-switch">Уже есть аккаунт? <a href="#login">Войти</a></p>
     </div>
   </div>
 </section>
@@ -608,6 +608,14 @@ async function renderRoute() {
   authSection.style.display = (route === "#login" || route === "#register") ? "block" : "none";
   authLoginCard.hidden = route !== "#login";
   authRegisterCard.hidden = route !== "#register";
+
+  // These are hash-based app routes inside one shared section, not native
+  // element anchors. Scroll after revealing the section for clicks and direct links.
+  if (route === "#login" || route === "#register") {
+    requestAnimationFrame(() => {
+      authSection.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  }
 
   if (route === "#admin") {
     showAdmin(true);

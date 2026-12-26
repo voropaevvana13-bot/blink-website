@@ -336,7 +336,67 @@ footer {
 .auth-message.error{color:#ff737d}
 .auth-message.success{color:#71d99a}
 .auth-password-hint{margin-top:-10px;color:#999;font-size:12px}
+
 @media(max-width:600px){.auth-section{padding:65px 16px}.auth-card{padding:22px}header{gap:12px}nav{gap:10px;flex-wrap:wrap;justify-content:flex-end}}
+
+/* Blink administrator control center */
+.admin-shell{max-width:1180px}
+.admin-dashboard{padding:28px}
+.admin-tabs{display:flex;gap:8px;overflow-x:auto;padding:18px 0 22px;margin-bottom:8px;border-bottom:1px solid #333}
+.admin-tab{flex:none;padding:11px 15px;border:1px solid #3a3a3a;border-radius:9px;background:#111;color:#ccc;font:600 13px Arial,sans-serif;cursor:pointer;white-space:nowrap}
+.admin-tab:hover,.admin-tab.active{background:#351216;border-color:#8d2630;color:#fff}
+.admin-tab span{display:inline-flex;min-width:19px;height:19px;padding:0 5px;margin-left:5px;border-radius:20px;align-items:center;justify-content:center;background:#e32636;color:#fff;font-size:11px}
+.admin-view{padding-top:18px}
+.admin-view[hidden]{display:none!important}
+.admin-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-bottom:16px}
+.admin-stat,.admin-card-inner{background:#121212;border:1px solid #303030;border-radius:13px;padding:20px}
+.admin-stat span{display:block;color:#aaa;font-size:12px;margin-bottom:12px}
+.admin-stat strong{font-size:27px;letter-spacing:-.7px}
+.admin-card-inner{margin-top:14px}
+.admin-card-inner h3,.admin-subhead h3{font-size:18px;margin:0 0 8px}
+.admin-subhead{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:16px}
+.admin-subhead>div{min-width:0}
+.admin-status-row{display:flex;justify-content:space-between;gap:16px;padding:13px 0;border-bottom:1px solid #292929;font-size:13px}
+.admin-status-row:last-of-type{border-bottom:0;margin-bottom:12px}
+.status-value{font-size:12px;color:#71d99a}
+.status-warning{color:#f2bd61}
+.status-pill{display:inline-flex;padding:6px 10px;border-radius:20px;font-size:11px;font-weight:700;white-space:nowrap}
+.status-pill.status-warning{background:#332616;color:#f2bd61;border:1px solid #6d4a20}
+.admin-notice{margin:12px 0;padding:13px 15px;border:1px solid #67451c;border-radius:10px;background:#241b10;color:#e8c68a;font-size:13px;line-height:1.55}
+.admin-message{min-height:17px;font-size:13px;color:#aaa}
+.admin-message.success{color:#71d99a}
+.admin-message.error{color:#ff737d}
+.admin-form select,.admin-search{width:100%;padding:13px 14px;border:1px solid #444;border-radius:9px;background:#101010;color:#fff;font:inherit;min-width:0}
+.admin-checks{border:1px solid #393939;border-radius:10px;padding:13px 15px;display:flex;gap:22px;flex-wrap:wrap}
+.admin-checks legend{padding:0 6px;color:#ddd;font-size:13px}
+.admin-checks label,.admin-checkbox{display:flex!important;align-items:center;gap:9px;font-size:13px!important}
+.admin-checks input,.admin-checkbox input{accent-color:#e32636;width:16px;height:16px;flex:none}
+.admin-checkbox{display:flex!important;grid-template-columns:none!important;align-items:center;gap:10px!important}
+.admin-run-list{display:grid;gap:8px}
+.admin-run{display:flex;justify-content:space-between;gap:16px;padding:12px 0;border-bottom:1px solid #292929;font-size:12px}
+.admin-run:last-child{border-bottom:0}
+.admin-track-list{display:grid;gap:10px}
+.admin-track-row{display:grid;grid-template-columns:58px minmax(0,1fr) minmax(130px,190px) auto;align-items:center;gap:14px;padding:12px;border:1px solid #333;border-radius:12px;background:#151515}
+.admin-track-cover{width:58px;height:58px;object-fit:cover;border-radius:8px;background:#080808}
+.admin-track-info{min-width:0}
+.admin-track-info strong{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:14px}
+.admin-track-info span{display:block;color:#aaa;font-size:12px;margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.admin-track-meta{color:#999;font-size:11px;line-height:1.5}
+.admin-track-actions{display:flex;gap:7px;justify-content:flex-end;flex-wrap:wrap}
+.admin-track-actions .button{padding:9px 11px;font-size:11px}
+.small-button{padding:10px 13px;font-size:12px}
+.admin-search{margin:0 0 14px}
+.admin-audio{width:100%;height:34px;max-width:190px}
+.admin-empty{padding:24px;text-align:center;color:#aaa;background:#121212;border:1px dashed #3a3a3a;border-radius:12px;font-size:13px;line-height:1.6}
+.admin-modal{position:fixed;inset:0;z-index:1100;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(0,0,0,.84);backdrop-filter:blur(8px)}
+.admin-modal[hidden]{display:none!important}
+.admin-modal-card{width:min(100%,720px);max-height:calc(100vh - 32px);overflow:auto;padding:24px;background:#171717;border:1px solid #414141;border-radius:17px;box-shadow:0 25px 80px rgba(0,0,0,.6)}
+.admin-modal-actions{display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap;margin-top:5px}
+.admin-danger{background:#45171b;color:#ff9098;border:1px solid #7d2932}
+.admin-source{display:inline-flex;margin-top:6px;padding:3px 7px;border-radius:5px;background:#242424;color:#bbb;font-size:10px}
+.admin-track-row .admin-track-actions .button{white-space:nowrap}
+@media(max-width:800px){.admin-track-row{grid-template-columns:52px minmax(0,1fr) auto}.admin-track-meta{display:none}.admin-track-cover{width:52px;height:52px}}
+@media(max-width:600px){.admin-dashboard{padding:17px}.admin-tabs{margin-right:-4px}.admin-stats{grid-template-columns:1fr 1fr}.admin-stat:last-child{grid-column:span 2}.admin-stat{padding:15px}.admin-stat strong{font-size:23px}.admin-track-row{grid-template-columns:46px minmax(0,1fr);gap:10px}.admin-track-cover{width:46px;height:46px}.admin-track-actions{grid-column:1/-1;justify-content:flex-start}.admin-track-actions .button{flex:1}.admin-subhead{align-items:flex-start}.admin-modal-card{padding:17px}.admin-modal-actions .button{flex:1;text-align:center}}
 
 </style>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cropperjs@1.6.2/dist/cropper.min.css">
@@ -412,13 +472,95 @@ footer {
       <p class="section-description">Управление музыкальным каталогом Blink.</p>
     </div>
 
-    <div id="admin-panel" class="admin-card" hidden>
+    <div id="admin-panel" class="admin-card admin-dashboard" hidden>
       <div class="admin-panel-top">
-        <div><h3>Добавить композицию</h3><p class="admin-muted">Загрузка файла и публикация в каталоге.</p></div>
+        <div><h3>Панель администратора</h3><p class="admin-muted">Управление каталогом, автосборщиком и модерацией Blink.</p></div>
         <button id="logout-button" class="button secondary" type="button">Выйти</button>
       </div>
       <p id="b2-connection-status" class="admin-muted" role="status" aria-live="polite"></p>
-      <form id="track-form" class="admin-form">
+
+      <div class="admin-tabs" role="tablist" aria-label="Разделы панели администратора">
+        <button class="admin-tab active" type="button" data-admin-tab="overview">Обзор</button>
+        <button class="admin-tab" type="button" data-admin-tab="discovery">Автосборщик</button>
+        <button class="admin-tab" type="button" data-admin-tab="moderation">Модерация <span id="moderation-tab-count">0</span></button>
+        <button class="admin-tab" type="button" data-admin-tab="tracks">Недавно добавленные</button>
+        <button class="admin-tab" type="button" data-admin-tab="manual">Добавить трек</button>
+      </div>
+
+      <section id="admin-view-overview" class="admin-view">
+        <div class="admin-stats">
+          <div class="admin-stat"><span>Треков в каталоге</span><strong id="stat-track-count">—</strong></div>
+          <div class="admin-stat"><span>Ожидают проверки</span><strong id="stat-pending-count">—</strong></div>
+          <div class="admin-stat"><span>Последний запуск</span><strong id="stat-last-run">—</strong></div>
+        </div>
+        <div class="admin-card-inner">
+          <h3>Состояние системы</h3>
+          <div class="admin-status-row"><span>База данных и каталог</span><strong id="status-database" class="status-value">Проверка...</strong></div>
+          <div class="admin-status-row"><span>Хранилище B2</span><strong id="status-storage" class="status-value">Проверка...</strong></div>
+          <div class="admin-status-row"><span>Автосборщик</span><strong id="status-worker" class="status-value status-warning">Не подключён</strong></div>
+          <p class="admin-muted">Автоматический поиск пока не запускается. Сначала подключим обработчик аудио и проверим полный цикл, чтобы в каталог не попадали непроверенные файлы.</p>
+        </div>
+        <div class="admin-card-inner">
+          <div class="admin-subhead"><h3>Последние публикации</h3><button class="button secondary small-button" type="button" data-open-admin-tab="tracks">Открыть список</button></div>
+          <div id="overview-recent-tracks" class="admin-track-list"><p class="admin-muted">Загрузка...</p></div>
+        </div>
+      </section>
+
+      <section id="admin-view-discovery" class="admin-view" hidden>
+        <div class="admin-card-inner">
+          <div class="admin-subhead"><div><h3>Автономный сборщик Blink</h3><p class="admin-muted">Русская и зарубежная музыка. Режим поиска — смешанный.</p></div><span class="status-pill status-warning">Пауза</span></div>
+          <p class="admin-notice">Настройки можно сохранить уже сейчас. Сам ежечасный сбор начнёт работать после подключения отдельного обработчика загрузки и анализа аудио. До этого момента автоматическая публикация выключена.</p>
+          <form id="discovery-settings-form" class="admin-form">
+            <div class="admin-grid">
+              <label>Интервал поиска
+                <select id="discovery-interval">
+                  <option value="60">Каждый час</option>
+                  <option value="120">Раз в 2 часа</option>
+                  <option value="360">Раз в 6 часов</option>
+                  <option value="720">Раз в 12 часов</option>
+                  <option value="1440">Раз в сутки</option>
+                </select>
+              </label>
+              <label>Кандидатов за один запуск
+                <select id="discovery-limit">
+                  <option value="10">10</option>
+                  <option value="20" selected>20</option>
+                  <option value="30">30</option>
+                  <option value="50">50</option>
+                  <option value="100">100</option>
+                </select>
+              </label>
+            </div>
+            <fieldset class="admin-checks">
+              <legend>Музыкальные направления</legend>
+              <label><input id="market-ru" type="checkbox" checked> Русская музыка</label>
+              <label><input id="market-global" type="checkbox" checked> Зарубежная музыка</label>
+            </fieldset>
+            <label class="admin-checkbox"><input id="discovery-auto-publish" type="checkbox" checked> Разрешить автоматическую публикацию только при прохождении всех проверок</label>
+            <button class="button primary" id="save-discovery-settings" type="submit">Сохранить настройки</button>
+            <p id="discovery-settings-message" class="admin-message" role="status" aria-live="polite"></p>
+          </form>
+        </div>
+        <div class="admin-card-inner">
+          <h3>История запусков</h3>
+          <div id="discovery-runs" class="admin-run-list"><p class="admin-muted">Запусков пока нет.</p></div>
+        </div>
+      </section>
+
+      <section id="admin-view-moderation" class="admin-view" hidden>
+        <div class="admin-subhead"><div><h3>Очередь модерации</h3><p class="admin-muted">Любое сомнение или несоответствие — только на ручное решение.</p></div><button id="refresh-moderation" class="button secondary small-button" type="button">Обновить</button></div>
+        <div id="moderation-list" class="admin-track-list"><p class="admin-muted">Загрузка очереди...</p></div>
+      </section>
+
+      <section id="admin-view-tracks" class="admin-view" hidden>
+        <div class="admin-subhead"><div><h3>Недавно добавленные</h3><p class="admin-muted">Последние опубликованные композиции в каталоге Blink.</p></div><button id="refresh-tracks" class="button secondary small-button" type="button">Обновить</button></div>
+        <input id="track-search" class="admin-search" type="search" placeholder="Поиск по названию или исполнителю">
+        <div id="recent-tracks-list" class="admin-track-list"><p class="admin-muted">Загрузка каталога...</p></div>
+      </section>
+
+      <section id="admin-view-manual" class="admin-view" hidden>
+        <div class="admin-subhead"><div><h3>Добавить композицию вручную</h3><p class="admin-muted">Загрузка файла и публикация в каталоге.</p></div></div>
+        <form id="track-form" class="admin-form">
         <label>Название трека<input id="track-title" maxlength="200" required></label>
         <label>Исполнители <span class="admin-muted">(несколько через запятую)</span><input id="track-artists" placeholder="Исполнитель 1, Исполнитель 2" required></label>
         <label>Альбом<input id="track-album" maxlength="200" placeholder="Оставь пустым для сингла"></label>
@@ -456,7 +598,29 @@ footer {
         <button id="publish-button" class="button primary" type="submit">Загрузить и опубликовать</button>
         <p id="upload-error" class="admin-error" role="alert"></p>
         <p id="upload-success" class="admin-success" role="status"></p>
-      </form>
+        </form>
+      </section>
+
+      <div id="edit-track-modal" class="admin-modal" hidden>
+        <div class="admin-modal-card" role="dialog" aria-modal="true" aria-labelledby="edit-track-title">
+          <div class="admin-subhead"><div><h3 id="edit-track-title">Редактирование композиции</h3><p class="admin-muted">Можно изменить метаданные и заменить аудио или обложку.</p></div><button id="close-edit-track" class="crop-close" type="button" aria-label="Закрыть">×</button></div>
+          <form id="edit-track-form" class="admin-form">
+            <label>Название<input id="edit-track-title-input" maxlength="200" required></label>
+            <label>Исполнители <span class="admin-muted">(несколько через запятую)</span><input id="edit-track-artists" maxlength="1000" required></label>
+            <label>Альбом<input id="edit-track-album" maxlength="200"></label>
+            <div class="admin-grid">
+              <label>Год выпуска<input id="edit-track-year" type="number" min="1900" max="2100"></label>
+              <label>Жанр<input id="edit-track-genre" maxlength="100"></label>
+            </div>
+            <label>Заменить аудиофайл <span class="admin-muted">(оставь пустым, чтобы не менять)</span><input id="edit-track-audio" type="file" accept=".mp3,.m4a,.aac,.flac,audio/mpeg,audio/mp4,audio/aac,audio/flac"></label>
+            <label>Заменить обложку <span class="admin-muted">(оставь пустым, чтобы не менять)</span><input id="edit-track-cover" type="file" accept="image/jpeg,image/png,image/webp"></label>
+            <div id="edit-cover-preview" class="cover-ready" hidden><img id="edit-cover-preview-image" alt="Новая обложка"><div><strong>Новая обложка подготовлена</strong><p class="admin-muted">Будет загружена квадратная версия.</p></div><button id="edit-cover-recrop" class="button secondary" type="button">Обрезать заново</button></div>
+            <label class="admin-checkbox"><input id="edit-remove-cover" type="checkbox"> Удалить текущую обложку</label>
+            <div class="admin-modal-actions"><button id="cancel-edit-track" class="button secondary" type="button">Отмена</button><button id="save-edit-track" class="button primary" type="submit">Сохранить изменения</button></div>
+            <p id="edit-track-message" class="admin-message" role="status" aria-live="polite"></p>
+          </form>
+        </div>
+      </div>
     </div>
   </div>
 </section>

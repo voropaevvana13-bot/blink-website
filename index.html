@@ -887,7 +887,8 @@ async function loadModerationQueue() {
     list.innerHTML = items.length ? items.map((item) => {
       const track = item.discovered_track || {};
       const reasons = (item.moderation_reasons || []).map((reason) => `<li>${escapeHtml(reason)}</li>`).join("");
-      const cover = track.cover_url || "/blink_mark.png";
+      const cover = item.cover_preview_url || track.cover_url || "/blink_mark.png";
+      const audioPreview = item.audio_preview_url || track.source_audio_url || "";
       return `
         <article class="admin-card-inner">
           <div class="admin-track-row" style="border:0;padding:0">
@@ -904,7 +905,7 @@ async function loadModerationQueue() {
               <button class="button secondary admin-danger" type="button" data-review-id="${item.id}" data-review-status="rejected">Отклонить</button>
             </div>
           </div>
-          ${track.source_audio_url ? `<audio class="admin-audio" style="max-width:100%;margin-top:12px" controls preload="none" src="${escapeHtml(track.source_audio_url)}"></audio>` : ""}
+          ${audioPreview ? `<audio class="admin-audio" style="max-width:100%;margin-top:12px" controls preload="none" src="${escapeHtml(audioPreview)}"></audio>` : '<p class="admin-muted" style="margin-top:12px">Аудиофайл не скачан. Его можно заменить через редактор.</p>'}
           ${reasons ? `<ul class="admin-muted" style="margin:14px 0 0 20px;line-height:1.6">${reasons}</ul>` : '<p class="admin-muted" style="margin-top:12px">Причины проверки пока не указаны.</p>'}
           ${track.source_url ? `<p style="margin-top:12px"><a href="${escapeHtml(track.source_url)}" target="_blank" rel="noopener noreferrer" style="color:#ff737d;font-size:12px">Открыть источник ↗</a></p>` : ""}
         </article>`;

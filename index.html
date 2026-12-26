@@ -865,7 +865,7 @@ async function loadDiscoveryState() {
     const runs = document.getElementById("discovery-runs");
     runs.innerHTML = (result.runs || []).length
       ? result.runs.map((run) => `<div class="admin-run"><span>${escapeHtml(formatAdminDate(run.started_at))} · ${escapeHtml(run.status)}</span><span>Найдено: ${Number(run.discovered_count || 0)} · В очереди: ${Number(run.queued_count || 0)}</span></div>`).join("")
-      : '<div class="admin-empty">Запусков пока нет. Автосборщик ещё не подключён.</div>';
+      : '<div class="admin-empty">Первые результаты появятся после очередного часового цикла.</div>';
     const lastRun = document.getElementById("stat-last-run");
     if (lastRun) lastRun.textContent = result.runs?.[0]?.started_at ? formatAdminDate(result.runs[0].started_at) : "Нет запусков";
 

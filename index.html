@@ -389,6 +389,7 @@ footer {
 .admin-audio{width:100%;height:34px;max-width:190px}
 .admin-empty{padding:24px;text-align:center;color:#aaa;background:#121212;border:1px dashed #3a3a3a;border-radius:12px;font-size:13px;line-height:1.6}
 .admin-modal{position:fixed;inset:0;z-index:1100;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(0,0,0,.84);backdrop-filter:blur(8px)}
+.cover-crop-modal{z-index:1200}
 .admin-modal[hidden]{display:none!important}
 .admin-modal-card{width:min(100%,720px);max-height:calc(100vh - 32px);overflow:auto;padding:24px;background:#171717;border:1px solid #414141;border-radius:17px;box-shadow:0 25px 80px rgba(0,0,0,.6)}
 .admin-modal-actions{display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap;margin-top:5px}
@@ -612,6 +613,7 @@ footer {
               <label>Год выпуска<input id="edit-track-year" type="number" min="1900" max="2100"></label>
               <label>Жанр<input id="edit-track-genre" maxlength="100"></label>
             </div>
+            <label>Длительность в секундах<input id="edit-track-duration" type="number" min="0" max="86400"></label>
             <label>Заменить аудиофайл <span class="admin-muted">(оставь пустым, чтобы не менять)</span><input id="edit-track-audio" type="file" accept=".mp3,.m4a,.aac,.flac,audio/mpeg,audio/mp4,audio/aac,audio/flac"></label>
             <label>Заменить обложку <span class="admin-muted">(оставь пустым, чтобы не менять)</span><input id="edit-track-cover" type="file" accept="image/jpeg,image/png,image/webp"></label>
             <div id="edit-cover-preview" class="cover-ready" hidden><img id="edit-cover-preview-image" alt="Новая обложка"><div><strong>Новая обложка подготовлена</strong><p class="admin-muted">Будет загружена квадратная версия.</p></div><button id="edit-cover-recrop" class="button secondary" type="button">Обрезать заново</button></div>
@@ -726,6 +728,8 @@ let adminAccessToken = null;
 let adminTracks = [];
 let adminMediaUrls = {};
 let activeEditingTrack = null;
+let activeEditingQueueItem = null;
+let moderationItems = [];
 let editingCroppedCoverFile = null;
 let editingCoverPreviewUrl = null;
 let cropPurpose = "upload";
@@ -867,6 +871,7 @@ async function loadModerationQueue() {
   try {
     const result = await callStorage("list-moderation-queue", {}, adminAccessToken);
     const items = result.items || [];
+    moderationItems = items;
     document.getElementById("moderation-tab-count").textContent = String(items.length);
     document.getElementById("stat-pending-count").textContent = String(items.length);
     list.innerHTML = items.length ? items.map((item) => {
@@ -884,10 +889,12 @@ async function loadModerationQueue() {
             </div>
             <div class="admin-track-meta">Оценка: ${item.moderation_score == null ? "не рассчитана" : escapeHtml(item.moderation_score + "/100")}<br>${escapeHtml(formatAdminDate(item.created_at))}</div>
             <div class="admin-track-actions">
+              <button class="button secondary" type="button" data-edit-moderation="${item.id}">Редактировать</button>
               <button class="button secondary" type="button" data-review-id="${item.id}" data-review-status="approved">Одобрить</button>
               <button class="button secondary admin-danger" type="button" data-review-id="${item.id}" data-review-status="rejected">Отклонить</button>
             </div>
           </div>
+          ${track.source_audio_url ? `<audio class="admin-audio" style="max-width:100%;margin-top:12px" controls preload="none" src="${escapeHtml(track.source_audio_url)}"></audio>` : ""}
           ${reasons ? `<ul class="admin-muted" style="margin:14px 0 0 20px;line-height:1.6">${reasons}</ul>` : '<p class="admin-muted" style="margin-top:12px">Причины проверки пока не указаны.</p>'}
           ${track.source_url ? `<p style="margin-top:12px"><a href="${escapeHtml(track.source_url)}" target="_blank" rel="noopener noreferrer" style="color:#ff737d;font-size:12px">Открыть источник ↗</a></p>` : ""}
         </article>`;
@@ -902,21 +909,45 @@ async function refreshAdminDashboard() {
   await Promise.all([loadAdminTracks(), loadDiscoveryState(), loadModerationQueue()]);
 }
 
-async function openTrackEditor(trackId) {
-  const track = adminTracks.find((item) => String(item.id) === String(trackId));
-  if (!track) return;
-  activeEditingTrack = track;
-  document.getElementById("edit-track-title-input").value = track.title || "";
-  document.getElementById("edit-track-artists").value = (track.artists || []).join(", ");
-  document.getElementById("edit-track-album").value = track.album || "";
-  document.getElementById("edit-track-year").value = track.release_year || "";
-  document.getElementById("edit-track-genre").value = track.genre || "";
+function resetTrackEditorFields() {
   document.getElementById("edit-track-audio").value = "";
   document.getElementById("edit-track-cover").value = "";
   document.getElementById("edit-remove-cover").checked = false;
   editingCroppedCoverFile = null;
   document.getElementById("edit-cover-preview").hidden = true;
   adminMessage("edit-track-message", "");
+}
+
+async function openTrackEditor(trackId) {
+  const track = adminTracks.find((item) => String(item.id) === String(trackId));
+  if (!track) return;
+  activeEditingTrack = track;
+  activeEditingQueueItem = null;
+  document.getElementById("edit-track-title").textContent = "Редактирование композиции";
+  document.getElementById("edit-track-title-input").value = track.title || "";
+  document.getElementById("edit-track-artists").value = (track.artists || []).join(", ");
+  document.getElementById("edit-track-album").value = track.album || "";
+  document.getElementById("edit-track-year").value = track.release_year || "";
+  document.getElementById("edit-track-genre").value = track.genre || "";
+  document.getElementById("edit-track-duration").value = track.duration_seconds || "";
+  resetTrackEditorFields();
+  document.getElementById("edit-track-modal").hidden = false;
+}
+
+function openModerationEditor(queueId) {
+  const item = moderationItems.find((entry) => String(entry.id) === String(queueId));
+  if (!item || !item.discovered_track) return;
+  const track = item.discovered_track;
+  activeEditingTrack = null;
+  activeEditingQueueItem = item;
+  document.getElementById("edit-track-title").textContent = "Редактирование перед публикацией";
+  document.getElementById("edit-track-title-input").value = track.title || "";
+  document.getElementById("edit-track-artists").value = (track.artists || []).join(", ");
+  document.getElementById("edit-track-album").value = track.album || "";
+  document.getElementById("edit-track-year").value = track.release_year || "";
+  document.getElementById("edit-track-genre").value = track.genre || "";
+  document.getElementById("edit-track-duration").value = track.duration_seconds || "";
+  resetTrackEditorFields();
   document.getElementById("edit-track-modal").hidden = false;
 }
 
@@ -927,6 +958,7 @@ function closeTrackEditor() {
   editingCoverPreviewUrl = null;
   editingCroppedCoverFile = null;
   activeEditingTrack = null;
+  activeEditingQueueItem = null;
 }
 
 async function reviewQueueItem(id, status, button) {
@@ -1322,14 +1354,15 @@ document.getElementById("apply-cover-crop").addEventListener("click", () => {
 
 function getCanonicalContentType(file, folder) {
   const extension = file.name.split(".").pop()?.toLowerCase() || "";
-  const types = folder === "tracks"
+  const isAudioFolder = folder === "tracks" || folder === "quarantine-audio";
+  const types = isAudioFolder
     ? { mp3: "audio/mpeg", m4a: "audio/mp4", aac: "audio/aac", flac: "audio/flac" }
     : { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp" };
 
   const contentType = types[extension];
   if (!contentType) {
     const allowed = folder === "tracks" ? "MP3, M4A, AAC или FLAC" : "JPEG, PNG или WebP";
-    throw new Error((folder === "tracks" ? "Аудиофайл" : "Обложка") +
+    throw new Error((isAudioFolder ? "Аудиофайл" : "Обложка") +
       " «" + file.name + "» не поддерживается. Допустимые форматы: " + allowed + ".");
   }
   return contentType;
@@ -1475,6 +1508,12 @@ document.addEventListener("click", async (event) => {
     return;
   }
 
+  const moderationEditButton = event.target.closest("[data-edit-moderation]");
+  if (moderationEditButton) {
+    openModerationEditor(moderationEditButton.dataset.editModeration);
+    return;
+  }
+
   const reviewButton = event.target.closest("[data-review-id]");
   if (reviewButton) {
     await reviewQueueItem(reviewButton.dataset.reviewId, reviewButton.dataset.reviewStatus, reviewButton);
@@ -1544,6 +1583,7 @@ document.getElementById("edit-track-form").addEventListener("submit", async (eve
   let updateCompleted = false;
 
   try {
+    const queueMode = Boolean(activeEditingQueueItem);
     const audioFile = document.getElementById("edit-track-audio").files[0] || null;
     const coverFile = editingCroppedCoverFile;
     if (document.getElementById("edit-track-cover").files[0] && !coverFile) {
@@ -1553,40 +1593,61 @@ document.getElementById("edit-track-form").addEventListener("submit", async (eve
     if (coverFile && coverFile.size > 15 * 1024 * 1024) throw new Error("Обложка больше 15 МБ.");
 
     if (audioFile) {
+      const audioFolder = queueMode ? "quarantine-audio" : "tracks";
       const type = getCanonicalContentType(audioFile, "tracks");
-      const signed = await callStorage("create-upload", { folder: "tracks", contentType: type, fileSize: audioFile.size }, adminAccessToken);
+      const signed = await callStorage("create-upload", { folder: audioFolder, contentType: type, fileSize: audioFile.size }, adminAccessToken);
       const put = await fetch(signed.uploadUrl, { method: "PUT", headers: { "Content-Type": type }, body: audioFile });
       if (!put.ok) throw new Error("B2 не принял новый аудиофайл (HTTP " + put.status + ").");
       newAudioKey = signed.key;
     }
 
     if (coverFile) {
+      const coverFolder = queueMode ? "quarantine-covers" : "covers";
       const type = getCanonicalContentType(coverFile, "covers");
-      const signed = await callStorage("create-upload", { folder: "covers", contentType: type, fileSize: coverFile.size }, adminAccessToken);
+      const signed = await callStorage("create-upload", { folder: coverFolder, contentType: type, fileSize: coverFile.size }, adminAccessToken);
       const put = await fetch(signed.uploadUrl, { method: "PUT", headers: { "Content-Type": type }, body: coverFile });
       if (!put.ok) throw new Error("B2 не принял новую обложку (HTTP " + put.status + ").");
       newCoverKey = signed.key;
     }
 
-    const durationSeconds = audioFile ? await readAudioDuration(audioFile) : undefined;
-    const payload = {
-      id: activeEditingTrack.id,
+    const measuredDuration = audioFile ? await readAudioDuration(audioFile) : null;
+    const enteredDuration = document.getElementById("edit-track-duration").value;
+    const durationSeconds = measuredDuration ?? (enteredDuration === "" ? null : Number(enteredDuration));
+    const commonPayload = {
       title: document.getElementById("edit-track-title-input").value.trim(),
       artists: document.getElementById("edit-track-artists").value.split(",").map((name) => name.trim()).filter(Boolean),
       album: document.getElementById("edit-track-album").value.trim(),
       releaseYear: document.getElementById("edit-track-year").value || null,
       genre: document.getElementById("edit-track-genre").value.trim(),
-      ...(newAudioKey ? { audioPath: newAudioKey } : {}),
-      ...(newCoverKey ? { coverPath: newCoverKey } : {}),
-      ...(document.getElementById("edit-remove-cover").checked ? { removeCover: true } : {}),
-      ...(durationSeconds != null ? { durationSeconds } : {})
+      durationSeconds,
     };
 
-    await callStorage("update-track", payload, adminAccessToken);
+    if (queueMode) {
+      await callStorage("update-moderation-item", {
+        id: activeEditingQueueItem.id,
+        ...commonPayload,
+        ...(newAudioKey ? { audioKey: newAudioKey } : {}),
+        ...(newCoverKey ? { coverKey: newCoverKey } : {}),
+        ...(document.getElementById("edit-remove-cover").checked ? { removeCover: true } : {}),
+      }, adminAccessToken);
+    } else {
+      await callStorage("update-track", {
+        id: activeEditingTrack.id,
+        ...commonPayload,
+        ...(newAudioKey ? { audioPath: newAudioKey } : {}),
+        ...(newCoverKey ? { coverPath: newCoverKey } : {}),
+        ...(document.getElementById("edit-remove-cover").checked ? { removeCover: true } : {}),
+      }, adminAccessToken);
+    }
     updateCompleted = true;
     adminMessage("edit-track-message", "Изменения сохранены.", "success");
     closeTrackEditor();
-    await refreshAdminDashboard();
+    if (queueMode) {
+      openAdminTab("moderation");
+      await loadModerationQueue();
+    } else {
+      await refreshAdminDashboard();
+    }
   } catch (error) {
     adminMessage("edit-track-message", error.message || "Не удалось сохранить изменения.", "error");
   } finally {

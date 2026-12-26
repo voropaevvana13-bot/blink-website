@@ -721,8 +721,234 @@ async function callStorage(action, payload, token) {
   return result;
 }
 
+
+let adminAccessToken = null;
+let adminTracks = [];
+let adminMediaUrls = {};
+let activeEditingTrack = null;
+let editingCroppedCoverFile = null;
+let editingCoverPreviewUrl = null;
+let cropPurpose = "upload";
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (char) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  })[char]);
+}
+
+function adminMessage(id, text, kind = "") {
+  const node = document.getElementById(id);
+  if (!node) return;
+  node.className = "admin-message" + (kind ? " " + kind : "");
+  node.textContent = text || "";
+}
+
+function openAdminTab(name) {
+  document.querySelectorAll(".admin-tab").forEach((tab) => {
+    tab.classList.toggle("active", tab.dataset.adminTab === name);
+  });
+  document.querySelectorAll(".admin-view").forEach((view) => {
+    view.hidden = view.id !== "admin-view-" + name;
+  });
+  if (name === "tracks") loadAdminTracks();
+  if (name === "moderation") loadModerationQueue();
+  if (name === "discovery") loadDiscoveryState();
+}
+
+function formatAdminDate(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString("ru-RU", {
+    day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit"
+  });
+}
+
+function trackRowMarkup(track, compact = false) {
+  const artists = (track.artists || []).join(", ") || "Неизвестный исполнитель";
+  const cover = adminMediaUrls[track.cover_url] || "/blink_mark.png";
+  const audio = adminMediaUrls[track.audio_path] || "";
+  const sourceLabel = track.source_type === "audius" ? "Audius" : "Ручная загрузка";
+  return `
+    <article class="admin-track-row">
+      <img class="admin-track-cover" src="${escapeHtml(cover)}" alt="" loading="lazy">
+      <div class="admin-track-info">
+        <strong title="${escapeHtml(track.title)}">${escapeHtml(track.title)}</strong>
+        <span title="${escapeHtml(artists)}">${escapeHtml(artists)}</span>
+        <span class="admin-source">${sourceLabel}</span>
+      </div>
+      <div class="admin-track-meta">
+        <div>${escapeHtml(formatAdminDate(track.created_at))}</div>
+        <div>${escapeHtml(track.album || "Сингл")}${track.release_year ? " · " + escapeHtml(track.release_year) : ""}</div>
+        ${!compact && audio ? `<audio class="admin-audio" controls preload="none" src="${escapeHtml(audio)}"></audio>` : ""}
+      </div>
+      <div class="admin-track-actions">
+        <button class="button secondary" type="button" data-edit-track="${track.id}">Изменить</button>
+        <button class="button secondary admin-danger" type="button" data-delete-track="${track.id}">Удалить</button>
+      </div>
+    </article>`;
+}
+
+function renderAdminTracks() {
+  const search = (document.getElementById("track-search")?.value || "").trim().toLowerCase();
+  const filtered = adminTracks.filter((track) => {
+    const haystack = [track.title, ...(track.artists || []), track.album].join(" ").toLowerCase();
+    return !search || haystack.includes(search);
+  });
+  const list = document.getElementById("recent-tracks-list");
+  if (list) {
+    list.innerHTML = filtered.length
+      ? filtered.map((track) => trackRowMarkup(track)).join("")
+      : '<div class="admin-empty">По этому запросу ничего не найдено.</div>';
+  }
+  const overview = document.getElementById("overview-recent-tracks");
+  if (overview) {
+    overview.innerHTML = adminTracks.length
+      ? adminTracks.slice(0, 5).map((track) => trackRowMarkup(track, true)).join("")
+      : '<div class="admin-empty">В каталоге пока нет опубликованных композиций.</div>';
+  }
+  const statTracks = document.getElementById("stat-track-count");
+  if (statTracks) statTracks.textContent = String(adminTracks.length);
+}
+
+async function loadAdminTracks() {
+  if (!adminAccessToken) return;
+  const list = document.getElementById("recent-tracks-list");
+  if (list) list.innerHTML = '<p class="admin-muted">Загружаю каталог...</p>';
+  try {
+    const result = await callStorage("list-tracks", { limit: 100 }, adminAccessToken);
+    adminTracks = result.tracks || [];
+    const keys = [...new Set(adminTracks.flatMap((track) => [track.audio_path, track.cover_url])
+      .filter((key) => typeof key === "string" && /^(tracks|covers)\/[a-zA-Z0-9-]+\.(mp3|m4a|aac|flac|jpg|png|webp)$/.test(key)))];
+    adminMediaUrls = {};
+    if (keys.length) {
+      const signed = await callStorage("get-files", { keys }, adminAccessToken);
+      for (const file of signed.files || []) adminMediaUrls[file.key] = file.downloadUrl;
+    }
+    renderAdminTracks();
+    const status = document.getElementById("status-database");
+    if (status) { status.textContent = "Подключено"; status.className = "status-value"; }
+  } catch (error) {
+    if (list) list.innerHTML = '<div class="admin-empty">Не удалось загрузить каталог: ' + escapeHtml(error.message) + '</div>';
+    const status = document.getElementById("status-database");
+    if (status) { status.textContent = "Ошибка"; status.className = "status-value status-warning"; }
+  }
+}
+
+async function loadDiscoveryState() {
+  if (!adminAccessToken) return;
+  try {
+    const result = await callStorage("get-discovery-state", {}, adminAccessToken);
+    const settings = result.settings || {};
+    document.getElementById("discovery-interval").value = String(settings.interval_minutes || 60);
+    document.getElementById("discovery-limit").value = String(settings.max_candidates_per_run || 20);
+    document.getElementById("market-ru").checked = (settings.markets || ["ru","global"]).includes("ru");
+    document.getElementById("market-global").checked = (settings.markets || ["ru","global"]).includes("global");
+    document.getElementById("discovery-auto-publish").checked = settings.auto_publish !== false;
+    document.getElementById("stat-pending-count").textContent = String(result.pendingCount || 0);
+    document.getElementById("status-worker").textContent = result.workerConfigured ? "Подключён" : "Не подключён";
+    document.getElementById("status-worker").className = "status-value status-warning";
+    const runs = document.getElementById("discovery-runs");
+    runs.innerHTML = (result.runs || []).length
+      ? result.runs.map((run) => `<div class="admin-run"><span>${escapeHtml(formatAdminDate(run.started_at))} · ${escapeHtml(run.status)}</span><span>Найдено: ${Number(run.discovered_count || 0)} · В очереди: ${Number(run.queued_count || 0)}</span></div>`).join("")
+      : '<div class="admin-empty">Запусков пока нет. Автосборщик ещё не подключён.</div>';
+    const lastRun = document.getElementById("stat-last-run");
+    if (lastRun) lastRun.textContent = result.runs?.[0]?.started_at ? formatAdminDate(result.runs[0].started_at) : "Нет запусков";
+    const workerStatus = document.getElementById("status-worker");
+    workerStatus.textContent = result.workerConfigured ? "Подключён" : "Не подключён";
+  } catch (error) {
+    adminMessage("discovery-settings-message", error.message || "Не удалось загрузить настройки.", "error");
+  }
+}
+
+async function loadModerationQueue() {
+  if (!adminAccessToken) return;
+  const list = document.getElementById("moderation-list");
+  list.innerHTML = '<p class="admin-muted">Загружаю очередь...</p>';
+  try {
+    const result = await callStorage("list-moderation-queue", {}, adminAccessToken);
+    const items = result.items || [];
+    document.getElementById("moderation-tab-count").textContent = String(items.length);
+    document.getElementById("stat-pending-count").textContent = String(items.length);
+    list.innerHTML = items.length ? items.map((item) => {
+      const track = item.discovered_track || {};
+      const reasons = (item.moderation_reasons || []).map((reason) => `<li>${escapeHtml(reason)}</li>`).join("");
+      const cover = track.cover_url || "/blink_mark.png";
+      return `
+        <article class="admin-card-inner">
+          <div class="admin-track-row" style="border:0;padding:0">
+            <img class="admin-track-cover" src="${escapeHtml(cover)}" alt="" loading="lazy">
+            <div class="admin-track-info">
+              <strong>${escapeHtml(track.title || "Без названия")}</strong>
+              <span>${escapeHtml((track.artists || []).join(", "))}</span>
+              <span class="admin-source">${escapeHtml(track.source || "Источник не указан")}</span>
+            </div>
+            <div class="admin-track-meta">Оценка: ${item.moderation_score == null ? "не рассчитана" : escapeHtml(item.moderation_score + "/100")}<br>${escapeHtml(formatAdminDate(item.created_at))}</div>
+            <div class="admin-track-actions">
+              <button class="button secondary" type="button" data-review-id="${item.id}" data-review-status="approved">Одобрить</button>
+              <button class="button secondary admin-danger" type="button" data-review-id="${item.id}" data-review-status="rejected">Отклонить</button>
+            </div>
+          </div>
+          ${reasons ? `<ul class="admin-muted" style="margin:14px 0 0 20px;line-height:1.6">${reasons}</ul>` : '<p class="admin-muted" style="margin-top:12px">Причины проверки пока не указаны.</p>'}
+          ${track.source_url ? `<p style="margin-top:12px"><a href="${escapeHtml(track.source_url)}" target="_blank" rel="noopener noreferrer" style="color:#ff737d;font-size:12px">Открыть источник ↗</a></p>` : ""}
+        </article>`;
+    }).join("") : '<div class="admin-empty">Очередь пуста. Сомнительные композиции появятся здесь после подключения сборщика.</div>';
+  } catch (error) {
+    list.innerHTML = '<div class="admin-empty">Не удалось загрузить очередь: ' + escapeHtml(error.message) + '</div>';
+  }
+}
+
+async function refreshAdminDashboard() {
+  if (!adminAccessToken) return;
+  await Promise.all([loadAdminTracks(), loadDiscoveryState(), loadModerationQueue()]);
+}
+
+async function openTrackEditor(trackId) {
+  const track = adminTracks.find((item) => String(item.id) === String(trackId));
+  if (!track) return;
+  activeEditingTrack = track;
+  document.getElementById("edit-track-title-input").value = track.title || "";
+  document.getElementById("edit-track-artists").value = (track.artists || []).join(", ");
+  document.getElementById("edit-track-album").value = track.album || "";
+  document.getElementById("edit-track-year").value = track.release_year || "";
+  document.getElementById("edit-track-genre").value = track.genre || "";
+  document.getElementById("edit-track-audio").value = "";
+  document.getElementById("edit-track-cover").value = "";
+  document.getElementById("edit-remove-cover").checked = false;
+  editingCroppedCoverFile = null;
+  document.getElementById("edit-cover-preview").hidden = true;
+  adminMessage("edit-track-message", "");
+  document.getElementById("edit-track-modal").hidden = false;
+}
+
+function closeTrackEditor() {
+  document.getElementById("edit-track-modal").hidden = true;
+  document.getElementById("edit-track-form").reset();
+  if (editingCoverPreviewUrl) URL.revokeObjectURL(editingCoverPreviewUrl);
+  editingCoverPreviewUrl = null;
+  editingCroppedCoverFile = null;
+  activeEditingTrack = null;
+}
+
+async function reviewQueueItem(id, status, button) {
+  if (!adminAccessToken) return;
+  const verb = status === "approved" ? "одобрить" : "отклонить";
+  if (!confirm("Точно " + verb + " эту композицию?")) return;
+  button.disabled = true;
+  try {
+    const result = await callStorage("review-discovery-track", { id, status }, adminAccessToken);
+    alert(result.message || "Решение сохранено.");
+    await loadModerationQueue();
+    await loadDiscoveryState();
+  } catch (error) {
+    alert(error.message || "Не удалось сохранить решение.");
+  } finally {
+    button.disabled = false;
+  }
+}
+
 async function showPanelForSession(session) {
   adminPanel.hidden = true;
+  adminAccessToken = null;
   const message = document.getElementById("public-login-message");
 
   if (!session) {
@@ -744,6 +970,7 @@ async function showPanelForSession(session) {
     }
 
     adminPanel.hidden = false;
+    adminAccessToken = session.access_token;
 
     const b2Status = document.getElementById("b2-connection-status");
     b2Status.textContent = "Проверяю подключение хранилища...";
@@ -757,8 +984,10 @@ async function showPanelForSession(session) {
       b2Status.style.color = "#ff737d";
     }
 
+    await refreshAdminDashboard();
     return true;
   } catch (error) {
+    adminAccessToken = null;
     message.className = "auth-message error";
     message.textContent = error.message || "Страница недоступна.";
     location.hash = "";
@@ -882,6 +1111,9 @@ document.getElementById("logout-button").addEventListener("click", async () => {
 
 
 const coverInput = document.getElementById("track-cover");
+const editCoverInput = document.getElementById("edit-track-cover");
+const editCoverPreview = document.getElementById("edit-cover-preview");
+const editCoverPreviewImage = document.getElementById("edit-cover-preview-image");
 const cropModal = document.getElementById("cover-crop-modal");
 const cropImage = document.getElementById("cover-crop-image");
 const coverReady = document.getElementById("cover-ready");
@@ -909,6 +1141,13 @@ function hideCoverCropModal() {
 
 function discardCoverSelection() {
   hideCoverCropModal();
+  if (cropPurpose === "edit") {
+    editCoverInput.value = "";
+    editingCroppedCoverFile = null;
+    editCoverPreview.hidden = true;
+    cropPurpose = "upload";
+    return;
+  }
   coverInput.value = "";
   croppedCoverFile = null;
   coverReady.hidden = true;
@@ -918,20 +1157,35 @@ function discardCoverSelection() {
   }
 }
 
-function openCoverCropEditor(file) {
+function openCoverCropEditor(file, purpose = "upload") {
   if (!file) return;
+  cropPurpose = purpose;
   if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
     uploadError.textContent = "Выбери изображение JPEG, PNG или WebP.";
-    coverInput.value = "";
-    croppedCoverFile = null;
-    coverReady.hidden = true;
+    if (cropPurpose === "edit") {
+      editCoverInput.value = "";
+      editingCroppedCoverFile = null;
+      editCoverPreview.hidden = true;
+    } else {
+      coverInput.value = "";
+      croppedCoverFile = null;
+      coverReady.hidden = true;
+    }
+    cropPurpose = "upload";
     return;
   }
   if (file.size > 15 * 1024 * 1024) {
     uploadError.textContent = "Обложка больше 15 МБ.";
-    coverInput.value = "";
-    croppedCoverFile = null;
-    coverReady.hidden = true;
+    if (cropPurpose === "edit") {
+      editCoverInput.value = "";
+      editingCroppedCoverFile = null;
+      editCoverPreview.hidden = true;
+    } else {
+      coverInput.value = "";
+      croppedCoverFile = null;
+      coverReady.hidden = true;
+    }
+    cropPurpose = "upload";
     return;
   }
 
@@ -983,6 +1237,24 @@ coverInput.addEventListener("change", () => {
   openCoverCropEditor(file);
 });
 
+editCoverInput.addEventListener("change", () => {
+  const file = editCoverInput.files[0];
+  editingCroppedCoverFile = null;
+  editCoverPreview.hidden = true;
+  if (file) openCoverCropEditor(file, "edit");
+});
+document.getElementById("edit-cover-recrop").addEventListener("click", () => {
+  const file = editCoverInput.files[0];
+  if (file) openCoverCropEditor(file, "edit");
+});
+document.getElementById("edit-remove-cover").addEventListener("change", (event) => {
+  if (event.currentTarget.checked) {
+    editCoverInput.value = "";
+    editingCroppedCoverFile = null;
+    editCoverPreview.hidden = true;
+  }
+});
+
 document.getElementById("cover-zoom-in").addEventListener("click", () => coverCropper?.zoom(0.1));
 document.getElementById("cover-zoom-out").addEventListener("click", () => coverCropper?.zoom(-0.1));
 document.getElementById("close-cover-crop").addEventListener("click", discardCoverSelection);
@@ -1022,16 +1294,27 @@ document.getElementById("apply-cover-crop").addEventListener("click", () => {
     const extension = blob.type === "image/webp" ? "webp" :
       blob.type === "image/jpeg" ? "jpg" : "png";
     const mimeType = blob.type || "image/png";
-    const baseName = (coverInput.files[0]?.name || "blink-cover").replace(/\.[^.]+$/, "");
-    croppedCoverFile = new File([blob], baseName + "-cover." + extension, {
+    const originalFile = cropPurpose === "edit" ? editCoverInput.files[0] : coverInput.files[0];
+    const baseName = (originalFile?.name || "blink-cover").replace(/\.[^.]+$/, "");
+    const preparedFile = new File([blob], baseName + "-cover." + extension, {
       type: mimeType,
       lastModified: Date.now()
     });
 
-    if (croppedPreviewUrl) URL.revokeObjectURL(croppedPreviewUrl);
-    croppedPreviewUrl = URL.createObjectURL(croppedCoverFile);
-    coverReadyImage.src = croppedPreviewUrl;
-    coverReady.hidden = false;
+    if (cropPurpose === "edit") {
+      editingCroppedCoverFile = preparedFile;
+      if (editingCoverPreviewUrl) URL.revokeObjectURL(editingCoverPreviewUrl);
+      editingCoverPreviewUrl = URL.createObjectURL(preparedFile);
+      editCoverPreviewImage.src = editingCoverPreviewUrl;
+      editCoverPreview.hidden = false;
+    } else {
+      croppedCoverFile = preparedFile;
+      if (croppedPreviewUrl) URL.revokeObjectURL(croppedPreviewUrl);
+      croppedPreviewUrl = URL.createObjectURL(croppedCoverFile);
+      coverReadyImage.src = croppedPreviewUrl;
+      coverReady.hidden = false;
+    }
+    cropPurpose = "upload";
     uploadError.textContent = "";
     hideCoverCropModal();
   }, "image/webp", 0.92);
@@ -1136,6 +1419,7 @@ document.getElementById("track-form").addEventListener("submit", async (event) =
     }, token);
 
     uploadSuccess.textContent = "Трек успешно опубликован в каталоге Blink.";
+    if (adminAccessToken) await refreshAdminDashboard();
     document.getElementById("track-form").reset();
     discardCoverSelection();
     progress.textContent = "";
@@ -1152,7 +1436,176 @@ document.getElementById("track-form").addEventListener("submit", async (event) =
   } finally {
     publishButton.disabled = false;
   }
+
 });
+
+// Administrator navigation and catalogue actions.
+document.querySelectorAll(".admin-tab").forEach((tab) => {
+  tab.addEventListener("click", () => openAdminTab(tab.dataset.adminTab));
+});
+document.querySelectorAll("[data-open-admin-tab]").forEach((button) => {
+  button.addEventListener("click", () => openAdminTab(button.dataset.openAdminTab));
+});
+document.getElementById("refresh-tracks").addEventListener("click", loadAdminTracks);
+document.getElementById("refresh-moderation").addEventListener("click", loadModerationQueue);
+document.getElementById("track-search").addEventListener("input", renderAdminTracks);
+
+document.addEventListener("click", async (event) => {
+  const editButton = event.target.closest("[data-edit-track]");
+  if (editButton) {
+    await openTrackEditor(editButton.dataset.editTrack);
+    return;
+  }
+
+  const deleteButton = event.target.closest("[data-delete-track]");
+  if (deleteButton) {
+    const trackId = deleteButton.dataset.deleteTrack;
+    const track = adminTracks.find((item) => String(item.id) === String(trackId));
+    if (!confirm("Удалить «" + (track?.title || "эту композицию") + "» навсегда? Будут удалены все версии аудио и обложки из B2, запись из Supabase, связи с плейлистами, историей и исполнителями. Это действие нельзя отменить.")) return;
+    deleteButton.disabled = true;
+    try {
+      await callStorage("delete-track", { id: Number(trackId) }, adminAccessToken);
+      await refreshAdminDashboard();
+      alert("Композиция полностью удалена из Blink.");
+    } catch (error) {
+      alert(error.message || "Не удалось удалить композицию.");
+    } finally {
+      deleteButton.disabled = false;
+    }
+    return;
+  }
+
+  const reviewButton = event.target.closest("[data-review-id]");
+  if (reviewButton) {
+    await reviewQueueItem(reviewButton.dataset.reviewId, reviewButton.dataset.reviewStatus, reviewButton);
+  }
+});
+
+document.getElementById("close-edit-track").addEventListener("click", closeTrackEditor);
+document.getElementById("cancel-edit-track").addEventListener("click", closeTrackEditor);
+document.getElementById("edit-track-modal").addEventListener("click", (event) => {
+  if (event.target.id === "edit-track-modal") closeTrackEditor();
+});
+
+document.getElementById("discovery-settings-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = document.getElementById("save-discovery-settings");
+  button.disabled = true;
+  adminMessage("discovery-settings-message", "Сохраняю настройки...");
+  try {
+    const markets = [];
+    if (document.getElementById("market-ru").checked) markets.push("ru");
+    if (document.getElementById("market-global").checked) markets.push("global");
+    const result = await callStorage("save-discovery-settings", {
+      intervalMinutes: Number(document.getElementById("discovery-interval").value),
+      maxCandidatesPerRun: Number(document.getElementById("discovery-limit").value),
+      markets,
+      autoPublish: document.getElementById("discovery-auto-publish").checked
+    }, adminAccessToken);
+    adminMessage("discovery-settings-message", result.message || "Настройки сохранены.", "success");
+    await loadDiscoveryState();
+  } catch (error) {
+    adminMessage("discovery-settings-message", error.message || "Не удалось сохранить настройки.", "error");
+  } finally {
+    button.disabled = false;
+  }
+});
+
+function readAudioDuration(file) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const audio = new Audio();
+    audio.preload = "metadata";
+    audio.onloadedmetadata = () => {
+      const duration = Number.isFinite(audio.duration) ? Math.round(audio.duration) : null;
+      URL.revokeObjectURL(url);
+      resolve(duration);
+    };
+    audio.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve(null);
+    };
+    audio.src = url;
+  });
+}
+
+document.getElementById("edit-track-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!activeEditingTrack || !adminAccessToken) return;
+
+  const button = document.getElementById("save-edit-track");
+  const message = document.getElementById("edit-track-message");
+  button.disabled = true;
+  message.className = "admin-message";
+  message.textContent = "Сохраняю изменения...";
+
+  let newAudioKey = null;
+  let newCoverKey = null;
+  let updateCompleted = false;
+
+  try {
+    const audioFile = document.getElementById("edit-track-audio").files[0] || null;
+    const coverFile = editingCroppedCoverFile;
+    if (document.getElementById("edit-track-cover").files[0] && !coverFile) {
+      throw new Error("Сначала обрежь новую обложку в квадрате 1:1.");
+    }
+    if (audioFile && audioFile.size > 100 * 1024 * 1024) throw new Error("Аудиофайл больше 100 МБ.");
+    if (coverFile && coverFile.size > 15 * 1024 * 1024) throw new Error("Обложка больше 15 МБ.");
+
+    if (audioFile) {
+      const type = getCanonicalContentType(audioFile, "tracks");
+      const signed = await callStorage("create-upload", { folder: "tracks", contentType: type, fileSize: audioFile.size }, adminAccessToken);
+      const put = await fetch(signed.uploadUrl, { method: "PUT", headers: { "Content-Type": type }, body: audioFile });
+      if (!put.ok) throw new Error("B2 не принял новый аудиофайл (HTTP " + put.status + ").");
+      newAudioKey = signed.key;
+    }
+
+    if (coverFile) {
+      const type = getCanonicalContentType(coverFile, "covers");
+      const signed = await callStorage("create-upload", { folder: "covers", contentType: type, fileSize: coverFile.size }, adminAccessToken);
+      const put = await fetch(signed.uploadUrl, { method: "PUT", headers: { "Content-Type": type }, body: coverFile });
+      if (!put.ok) throw new Error("B2 не принял новую обложку (HTTP " + put.status + ").");
+      newCoverKey = signed.key;
+    }
+
+    const durationSeconds = audioFile ? await readAudioDuration(audioFile) : undefined;
+    const payload = {
+      id: activeEditingTrack.id,
+      title: document.getElementById("edit-track-title-input").value.trim(),
+      artists: document.getElementById("edit-track-artists").value.split(",").map((name) => name.trim()).filter(Boolean),
+      album: document.getElementById("edit-track-album").value.trim(),
+      releaseYear: document.getElementById("edit-track-year").value || null,
+      genre: document.getElementById("edit-track-genre").value.trim(),
+      ...(newAudioKey ? { audioPath: newAudioKey } : {}),
+      ...(newCoverKey ? { coverPath: newCoverKey } : {}),
+      ...(document.getElementById("edit-remove-cover").checked ? { removeCover: true } : {}),
+      ...(durationSeconds != null ? { durationSeconds } : {})
+    };
+
+    await callStorage("update-track", payload, adminAccessToken);
+    updateCompleted = true;
+    adminMessage("edit-track-message", "Изменения сохранены.", "success");
+    closeTrackEditor();
+    await refreshAdminDashboard();
+  } catch (error) {
+    adminMessage("edit-track-message", error.message || "Не удалось сохранить изменения.", "error");
+  } finally {
+    if (!updateCompleted && newAudioKey) {
+      try { await callStorage("delete-file", { key: newAudioKey }, adminAccessToken); } catch (_) {}
+    }
+    if (!updateCompleted && newCoverKey) {
+      try { await callStorage("delete-file", { key: newCoverKey }, adminAccessToken); } catch (_) {}
+    }
+    button.disabled = false;
+  }
+});
+
+// Refresh the web catalogue after a successful manual publication.
+const trackForm = document.getElementById("track-form");
+trackForm.addEventListener("reset", () => {
+  // Reset is intentionally local; server data refresh happens after publish success.
+});
+
 </script>
 
 </body>

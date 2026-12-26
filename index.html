@@ -509,9 +509,10 @@ footer {
 
       <section id="admin-view-discovery" class="admin-view" hidden>
         <div class="admin-card-inner">
-          <div class="admin-subhead"><div><h3>Автономный сборщик Blink</h3><p class="admin-muted">Русская и зарубежная музыка. Режим поиска — смешанный.</p></div><span class="status-pill status-warning">Пауза</span></div>
-          <p class="admin-notice">Настройки можно сохранить уже сейчас. Сам ежечасный сбор начнёт работать после подключения отдельного обработчика загрузки и анализа аудио. До этого момента автоматическая публикация выключена.</p>
+          <div class="admin-subhead"><div><h3>Автономный сборщик Blink</h3><p class="admin-muted">Русская и зарубежная музыка. Смешанный поиск новинок и популярных треков.</p></div><span id="discovery-status" class="status-pill status-warning">Пауза</span></div>
+          <p class="admin-notice">Сборщик подключён к Audius и запускается по расписанию. Он ищет до 20 кандидатов за цикл и скачивает не более 5 полных аудиофайлов в закрытый карантин B2. Все найденные композиции пока отправляются на ручную модерацию: автоматическое распознавание оригинальности ещё не подключено, поэтому автопубликация заблокирована.</p>
           <form id="discovery-settings-form" class="admin-form">
+            <label class="admin-checkbox"><input id="discovery-enabled" type="checkbox" checked> Включить автоматический сбор музыки</label>
             <div class="admin-grid">
               <label>Интервал поиска
                 <select id="discovery-interval">
@@ -522,7 +523,7 @@ footer {
                   <option value="1440">Раз в сутки</option>
                 </select>
               </label>
-              <label>Кандидатов за один запуск
+              <label>Кандидатов за один запуск (не более 5 загрузок)
                 <select id="discovery-limit">
                   <option value="10">10</option>
                   <option value="20" selected>20</option>
@@ -537,7 +538,7 @@ footer {
               <label><input id="market-ru" type="checkbox" checked> Русская музыка</label>
               <label><input id="market-global" type="checkbox" checked> Зарубежная музыка</label>
             </fieldset>
-            <label class="admin-checkbox"><input id="discovery-auto-publish" type="checkbox" checked> Разрешить автоматическую публикацию только при прохождении всех проверок</label>
+            <label class="admin-checkbox"><input id="discovery-auto-publish" type="checkbox" disabled> Автоматическая публикация — выключена до подключения распознавания оригинальности</label>
             <button class="button primary" id="save-discovery-settings" type="submit">Сохранить настройки</button>
             <p id="discovery-settings-message" class="admin-message" role="status" aria-live="polite"></p>
           </form>
@@ -843,14 +844,24 @@ async function loadDiscoveryState() {
   try {
     const result = await callStorage("get-discovery-state", {}, adminAccessToken);
     const settings = result.settings || {};
+    document.getElementById("discovery-enabled").checked = settings.enabled === true;
     document.getElementById("discovery-interval").value = String(settings.interval_minutes || 60);
     document.getElementById("discovery-limit").value = String(settings.max_candidates_per_run || 20);
     document.getElementById("market-ru").checked = (settings.markets || ["ru","global"]).includes("ru");
     document.getElementById("market-global").checked = (settings.markets || ["ru","global"]).includes("global");
-    document.getElementById("discovery-auto-publish").checked = settings.auto_publish !== false;
+    document.getElementById("discovery-auto-publish").checked = false;
     document.getElementById("stat-pending-count").textContent = String(result.pendingCount || 0);
-    document.getElementById("status-worker").textContent = result.workerConfigured ? "Подключён" : "Не подключён";
-    document.getElementById("status-worker").className = "status-value status-warning";
+    const isActive = result.schedulerActive === true && settings.enabled === true;
+    const workerStatus = document.getElementById("status-worker");
+    workerStatus.textContent = result.workerConfigured
+      ? (isActive ? "Включён · каждый час" : "Подключён · пауза")
+      : "Не подключён";
+    workerStatus.className = isActive ? "status-value" : "status-value status-warning";
+    const discoveryBadge = document.getElementById("discovery-status");
+    if (discoveryBadge) {
+      discoveryBadge.textContent = isActive ? "Работает" : "Пауза";
+      discoveryBadge.className = isActive ? "status-pill" : "status-pill status-warning";
+    }
     const runs = document.getElementById("discovery-runs");
     runs.innerHTML = (result.runs || []).length
       ? result.runs.map((run) => `<div class="admin-run"><span>${escapeHtml(formatAdminDate(run.started_at))} · ${escapeHtml(run.status)}</span><span>Найдено: ${Number(run.discovered_count || 0)} · В очереди: ${Number(run.queued_count || 0)}</span></div>`).join("")
@@ -858,7 +869,9 @@ async function loadDiscoveryState() {
     const lastRun = document.getElementById("stat-last-run");
     if (lastRun) lastRun.textContent = result.runs?.[0]?.started_at ? formatAdminDate(result.runs[0].started_at) : "Нет запусков";
     const workerStatus = document.getElementById("status-worker");
-    workerStatus.textContent = result.workerConfigured ? "Подключён" : "Не подключён";
+    workerStatus.textContent = result.workerConfigured
+      ? (result.schedulerActive && settings.enabled ? "Включён · каждый час" : "Подключён · пауза")
+      : "Не подключён";
   } catch (error) {
     adminMessage("discovery-settings-message", error.message || "Не удалось загрузить настройки.", "error");
   }
@@ -898,7 +911,7 @@ async function loadModerationQueue() {
           ${reasons ? `<ul class="admin-muted" style="margin:14px 0 0 20px;line-height:1.6">${reasons}</ul>` : '<p class="admin-muted" style="margin-top:12px">Причины проверки пока не указаны.</p>'}
           ${track.source_url ? `<p style="margin-top:12px"><a href="${escapeHtml(track.source_url)}" target="_blank" rel="noopener noreferrer" style="color:#ff737d;font-size:12px">Открыть источник ↗</a></p>` : ""}
         </article>`;
-    }).join("") : '<div class="admin-empty">Очередь пуста. Сомнительные композиции появятся здесь после подключения сборщика.</div>';
+    }).join("") : '<div class="admin-empty">Очередь пуста. Новые найденные композиции появятся здесь после очередного запуска.</div>';
   } catch (error) {
     list.innerHTML = '<div class="admin-empty">Не удалось загрузить очередь: ' + escapeHtml(error.message) + '</div>';
   }
@@ -1536,10 +1549,11 @@ document.getElementById("discovery-settings-form").addEventListener("submit", as
     if (document.getElementById("market-ru").checked) markets.push("ru");
     if (document.getElementById("market-global").checked) markets.push("global");
     const result = await callStorage("save-discovery-settings", {
+      enabled: document.getElementById("discovery-enabled").checked,
       intervalMinutes: Number(document.getElementById("discovery-interval").value),
       maxCandidatesPerRun: Number(document.getElementById("discovery-limit").value),
       markets,
-      autoPublish: document.getElementById("discovery-auto-publish").checked
+      autoPublish: false
     }, adminAccessToken);
     adminMessage("discovery-settings-message", result.message || "Настройки сохранены.", "success");
     await loadDiscoveryState();

@@ -371,8 +371,9 @@ async function processTrack(
   const identifiedArtists = fingerprint.verified && fingerprint.artists?.length ? fingerprint.artists : artists;
   const identifiedAlbum = cleanText(track.album?.title || track.album_title) || (fingerprint.verified ? fingerprint.album || null : null);
   const releaseDate = cleanText(track.release_date || track.releaseDate || track.created_at || track.create_date);
-  const year = releaseDate ? new Date(releaseDate).getUTCFullYear() : null;
+  const year = releaseDate ? new Date(releaseDate).getUTCFullYear() : Number(fingerprint.releaseYear || 0);
   const releaseYear = year && year >= 1900 && year <= 2100 ? year : null;
+  const identifiedGenre = cleanText(track.genre) || (fingerprint.verified ? fingerprint.genre || "" : "");
   const permalink = cleanText(track.permalink);
   const sourceUrl = permalink.startsWith("https://") ? permalink : null;
   const streamUrl = AUDIUS + "/tracks/" + encodeURIComponent(trackId) + "/stream";
@@ -398,6 +399,11 @@ async function processTrack(
     fingerprintArtists: fingerprint.artists || [],
     fingerprintAlbum: fingerprint.album || null,
     fingerprintAcrid: fingerprint.acrid || null,
+    musicbrainzRecordingId: fingerprint.recordingId || null,
+    musicbrainzReleaseGroupId: fingerprint.releaseGroupId || null,
+    recognizedReleaseYear: fingerprint.releaseYear || null,
+    recognizedGenre: fingerprint.genre || null,
+    recognizedReleaseType: fingerprint.releaseType || null,
     fingerprintReason: fingerprint.reason,
     downloadErrors,
   };
@@ -411,7 +417,7 @@ async function processTrack(
       title: identifiedTitle,
       artists: identifiedArtists,
       album: identifiedAlbum,
-      genre: cleanText(track.genre) || null,
+      genre: identifiedGenre || null,
       release_year: releaseYear,
       duration_seconds: Number.isFinite(Number(track.duration)) ? Math.max(0, Math.round(Number(track.duration))) : null,
       cover_url: artworkUrl,
@@ -450,6 +456,11 @@ async function processTrack(
     fingerprint_artists: fingerprint.artists || [],
     fingerprint_album: fingerprint.album || null,
     fingerprint_acrid: fingerprint.acrid || null,
+    musicbrainz_recording_id: fingerprint.recordingId || null,
+    musicbrainz_release_group_id: fingerprint.releaseGroupId || null,
+    recognized_release_year: fingerprint.releaseYear || null,
+    recognized_genre: fingerprint.genre || null,
+    recognized_release_type: fingerprint.releaseType || null,
     fingerprint_reason: fingerprint.reason,
     original_version_verified: false,
     version_recognition: fingerprint.verified ? "metadata_match_not_originality_proof" : fingerprint.reason,
@@ -466,7 +477,7 @@ async function processTrack(
       title: fingerprint.verified && fingerprint.title ? fingerprint.title : title,
       artists: fingerprint.verified && fingerprint.artists?.length ? fingerprint.artists : artists,
       album: cleanText(track.album?.title || track.album_title) || fingerprint.album || null,
-      genre: cleanText(track.genre), releaseYear, durationSeconds: Number(track.duration) || null,
+      genre: identifiedGenre, releaseYear, durationSeconds: Number(track.duration) || null,
     },
     audio_key: audioKey,
     cover_key: coverKey,
@@ -520,6 +531,11 @@ type FingerprintResult = {
   artists?: string[];
   album?: string;
   acrid?: string;
+  recordingId?: string;
+  releaseGroupId?: string;
+  releaseYear?: number;
+  genre?: string;
+  releaseType?: string;
   reason: string;
 };
 
@@ -596,6 +612,9 @@ async function getUnverifiedFingerprintState(
       title: cleanText(recording.title),
       artists: Array.isArray(recording.artists) ? recording.artists.map((artist: any) => cleanText(artist.name)).filter(Boolean) : [],
       album: cleanText(recording.releasegroups?.[0]?.title) || undefined,
+      releaseGroupId: cleanText(recording.releasegroups?.[0]?.id) || undefined,
+      releaseType: cleanText(recording.releasegroups?.[0]?.type) || undefined,
+      recordingId: cleanText(recording.id) || undefined,
       acrid: cleanText(entry.id) || undefined,
     })));
     candidates.sort((a: any, b: any) => b.score - a.score);
@@ -609,10 +628,35 @@ async function getUnverifiedFingerprintState(
     const titleMatch = norm(best.title) === norm(expectedTitle);
     const artistMatch = expectedArtists.some((artist) => best.artists.some((candidate: string) => norm(candidate) === norm(artist)));
     const verified = best.score >= 0.8 && titleMatch && artistMatch;
+    let releaseYear: number | undefined;
+    let genre: string | undefined;
+    let releaseType = best.releaseType;
+    if (verified && best.releaseGroupId) {
+      try {
+        const mbResponse = await fetch(
+          "https://musicbrainz.org/ws/2/release-group/" + encodeURIComponent(best.releaseGroupId) + "?inc=releases+tags&fmt=json",
+          { headers: { Accept: "application/json", "User-Agent": "BlinkDiscovery/1.0" }, signal: AbortSignal.timeout(10000) },
+        );
+        if (mbResponse.ok) {
+          const releaseGroup = await mbResponse.json();
+          const dateText = cleanText(releaseGroup["first-release-date"]) ||
+            cleanText((releaseGroup.releases || []).map((r: any) => cleanText(r.date)).filter(Boolean).sort()[0]);
+          const parsedYear = Number(dateText.slice(0, 4));
+          if (parsedYear >= 1900 && parsedYear <= 2100) releaseYear = parsedYear;
+          const tags = Array.isArray(releaseGroup.tags) ? releaseGroup.tags : [];
+          genre = tags.map((tag: any) => cleanText(tag.name)).filter(Boolean).slice(0, 5).join(", ") || undefined;
+          releaseType = cleanText(releaseGroup["primary-type"]) || releaseType;
+        }
+      } catch (metadataError) {
+        console.warn("MusicBrainz metadata enrichment failed:", metadataError);
+      }
+    }
     return {
       configured: true, verified, originalVersionVerified: false,
       provider: "chromaprint+acoustid",
       title: best.title, artists: best.artists, album: best.album, acrid: best.acrid,
+      recordingId: best.recordingId, releaseGroupId: best.releaseGroupId,
+      releaseYear, genre, releaseType,
       reason: verified ? "acoustid_recording_metadata_match_not_originality_proof"
         : !titleMatch ? "acoustid_title_mismatch"
         : !artistMatch ? "acoustid_artist_mismatch" : "acoustid_low_score",

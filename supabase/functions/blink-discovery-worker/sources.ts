@@ -31,7 +31,7 @@ export type AudioCandidate = {
 const TIMEOUT_MS = 15_000;
 const MAX_JSON_BYTES = 8 * 1024 * 1024;
 const HITMOZ_API = "https://bakha.me/hitmoz";
-const AUDIO_HOSTS = ["eu.hitmoz.com", "ru.hitmox.com", "ru.hitmoz.com", "hitmoz.com", "hitmox.com"];
+const AUDIO_HOSTS = ["eu.hitmoz.com", "ru.hitmox.com", "ru.hitmoz.com", "hitmoz.com", "hitmox.com", "ru.hitmox.org", "eu.hitmoz.org", "ru.hitmoz.org", "hitmoz.org", "hitmox.org"];
 const COVER_HOSTS = ["statcore.hitmcdn.com", "eu.hitmoz.com", "ru.hitmox.com", "ru.hitmoz.com"];
 
 function text(value: unknown): string {
@@ -87,7 +87,7 @@ function normalizeHitmozSong(song: Record<string, any>, position: number, chartN
   const id = text(song.id);
   const title = text(song.title);
   const artists = splitArtists(song.artists || song.artist);
-  const pageUrl = allowedUrl(text(song.link), ["eu.hitmoz.com", "ru.hitmox.com", "hitmoz.com", "hitmox.com"]);
+  const pageUrl = allowedUrl(text(song.link), ["eu.hitmoz.com", "ru.hitmox.com", "hitmoz.com", "hitmox.com", "ru.hitmox.org", "eu.hitmoz.org", "ru.hitmoz.org", "hitmoz.org", "hitmox.org"]);
   const coverUrl = allowedUrl(text(song.cover), COVER_HOSTS);
   if (!id || !title || !artists.length) return null;
   return {

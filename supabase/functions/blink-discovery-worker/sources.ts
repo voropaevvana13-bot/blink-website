@@ -256,5 +256,24 @@ export async function downloadProviderFile(
   return { bytes, contentType, finalUrl: current };
 }
 
+
+const JAMENDO_API = "https://api.jamendo.com/v3.0";
+
+export async function searchJamendoTracks(query: string, clientId: string, limit = 8): Promise<AudioCandidate[]> {
+  const boundedLimit = Math.max(1, Math.min(50, Math.floor(limit)));
+  if (!clientId.trim()) throw new Error("JAMENDO_CLIENT_ID is not configured.");
+  const params = new URLSearchParams({ client_id: clientId.trim(), format: "json", limit: String(boundedLimit), search: query, audioformat: "mp32", audiodlformat: "mp32", include: "musicinfo", order: "relevance" });
+  const response = await fetch(JAMENDO_API + "/tracks/?" + params.toString(), { headers: { Accept: "application/json", "User-Agent": "BlinkDiscovery/1.0" }, redirect: "error", signal: AbortSignal.timeout(TIMEOUT_MS) });
+  if (!response.ok) throw new Error("Jamendo API returned HTTP " + response.status);
+  const payload = await response.json();
+  if (!Array.isArray(payload?.results)) throw new Error("Unexpected Jamendo response.");
+  return payload.results.map((track: Record<string, any>, index: number) => {
+    const id = text(track.id); const title = text(track.name); const artists = splitArtists(track.artist_name);
+    const audioUrl = track.audiodownload_allowed === true ? allowedUrl(text(track.audiodownload), ["jamendo.com"]) : null;
+    if (!id || !title || !artists.length || !audioUrl) return null;
+    const coverUrl = allowedUrl(text(track.image || track.album_image), ["jamendo.com"]);
+    return { provider: "jamendo", pageUrl: allowedUrl(text(track.shareurl), ["jamendo.com"]), audioUrl, title, artists, durationSeconds: seconds(track.duration), coverUrl, score: 100 - index, raw: { id, album: text(track.album_name) || null, releaseDate: text(track.releasedate) || null, licenseUrl: text(track.license_ccurl) || null, genres: Array.isArray(track.musicinfo?.tags?.genres) ? track.musicinfo.tags.genres : [], downloadAllowed: true } } satisfies AudioCandidate;
+  }).filter((candidate: AudioCandidate | null): candidate is AudioCandidate => Boolean(candidate));
+}
 export const HITMOZ_AUDIO_HOSTS = AUDIO_HOSTS;
 export const HITMOZ_COVER_HOSTS = COVER_HOSTS;

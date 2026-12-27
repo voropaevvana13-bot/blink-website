@@ -623,6 +623,7 @@ footer {
             </div>
             <label>Длительность в секундах<input id="edit-track-duration" type="number" min="0" max="86400"></label>
             <label>Заменить аудиофайл <span class="admin-muted">(оставь пустым, чтобы не менять)</span><input id="edit-track-audio" type="file" accept=".mp3,.m4a,.aac,.flac,audio/mpeg,audio/mp4,audio/aac,audio/flac"></label>
+            <div id="edit-current-cover-wrap" class="cover-ready" hidden><img id="edit-current-cover-image" alt="Текущая обложка"><div><strong>Текущая обложка</strong><p class="admin-muted">Она останется, если не загружать замену.</p></div></div>
             <label>Заменить обложку <span class="admin-muted">(оставь пустым, чтобы не менять)</span><input id="edit-track-cover" type="file" accept="image/jpeg,image/png,image/webp"></label>
             <div id="edit-cover-preview" class="cover-ready" hidden><img id="edit-cover-preview-image" alt="Новая обложка"><div><strong>Новая обложка подготовлена</strong><p class="admin-muted">Будет загружена квадратная версия.</p></div><button id="edit-cover-recrop" class="button secondary" type="button">Обрезать заново</button></div>
             <label class="admin-checkbox"><input id="edit-remove-cover" type="checkbox"> Удалить текущую обложку</label>
@@ -899,7 +900,7 @@ async function loadModerationQueue() {
       const track = item.discovered_track || {};
       const reasons = (item.moderation_reasons || []).map((reason) => `<li>${escapeHtml(reason)}</li>`).join("");
       const cover = item.cover_preview_url || track.cover_url || "/blink_mark.png";
-      const audioPreview = item.audio_preview_url || track.source_audio_url || "";
+      const audioPreview = item.audio_preview_url || "";
       return `
         <article class="admin-card-inner">
           <div class="admin-track-row" style="border:0;padding:0">
@@ -969,6 +970,8 @@ function resetTrackEditorFields() {
   document.getElementById("edit-remove-cover").checked = false;
   editingCroppedCoverFile = null;
   document.getElementById("edit-cover-preview").hidden = true;
+  const currentCover = document.getElementById("edit-current-cover-wrap");
+  if (currentCover) currentCover.hidden = true;
   adminMessage("edit-track-message", "");
 }
 
@@ -994,14 +997,20 @@ function openModerationEditor(queueId) {
   const track = item.discovered_track;
   activeEditingTrack = null;
   activeEditingQueueItem = item;
+  const detected = item.detected_metadata || {};
   document.getElementById("edit-track-title").textContent = "Редактирование перед публикацией";
-  document.getElementById("edit-track-title-input").value = track.title || "";
-  document.getElementById("edit-track-artists").value = (track.artists || []).join(", ");
-  document.getElementById("edit-track-album").value = track.album || "";
-  document.getElementById("edit-track-year").value = track.release_year || "";
-  document.getElementById("edit-track-genre").value = track.genre || "";
-  document.getElementById("edit-track-duration").value = track.duration_seconds || "";
+  document.getElementById("edit-track-title-input").value = track.title || detected.title || "";
+  document.getElementById("edit-track-artists").value = (track.artists?.length ? track.artists : (detected.artists || [])).join(", ");
+  document.getElementById("edit-track-album").value = track.album || detected.album || "";
+  document.getElementById("edit-track-year").value = track.release_year || detected.releaseYear || "";
+  document.getElementById("edit-track-genre").value = track.genre || detected.genre || "";
+  document.getElementById("edit-track-duration").value = track.duration_seconds || detected.durationSeconds || "";
   resetTrackEditorFields();
+  const currentCoverUrl = item.cover_preview_url || track.cover_url || "";
+  if (currentCoverUrl) {
+    document.getElementById("edit-current-cover-image").src = currentCoverUrl;
+    document.getElementById("edit-current-cover-wrap").hidden = false;
+  }
   document.getElementById("edit-track-modal").hidden = false;
 }
 
@@ -1636,7 +1645,7 @@ function readAudioDuration(file) {
 
 document.getElementById("edit-track-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (!activeEditingTrack || !adminAccessToken) return;
+  if ((!activeEditingTrack && !activeEditingQueueItem) || !adminAccessToken) return;
 
   const button = document.getElementById("save-edit-track");
   const message = document.getElementById("edit-track-message");

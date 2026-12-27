@@ -1,6 +1,6 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import {
-  collectHitmozTop, collectYandexRussiaChart, searchHitmoz,
+  collectHitmozTop, collectYandexRussiaChart, findHitmozAudio,
   downloadProviderFile, HITMOZ_AUDIO_HOSTS, HITMOZ_COVER_HOSTS,
   type ChartCandidate, type AudioCandidate,
 } from "./sources.ts";
@@ -571,8 +571,8 @@ async function saveExternalTrack(
       source_url: audio.pageUrl || chart.sourceUrl || null,
       title,
       artists,
-      album: null,
-      genre: null,
+      album: cleanText((chart.raw as any).album?.title) || null,
+      genre: Array.isArray((chart.raw as any).genres) ? (chart.raw as any).genres.map(cleanText).filter(Boolean).join(", ") || null : null,
       release_year: null,
       duration_seconds: chart.durationSeconds || audio.durationSeconds,
       cover_url: coverUrl,
@@ -724,10 +724,8 @@ async function runMultiSourceDiscovery(settings: Record<string, any>, dryRun: bo
           raw: { id: item.chart.sourceTrackId },
         };
       } else {
-        const matches = await searchHitmoz(item.chart.artists.join(" ") + " " + item.chart.title, 12);
-        audio = matches
-          .map((candidate) => ({ ...candidate, score: Math.min(candidate.score, 100) }))
-          .sort((a, b) => b.score - a.score)[0] || null;
+        const matches = await findHitmozAudio(item.chart);
+        audio = matches[0] || null;
       }
       if (!audio || audio.score < 70) {
         skipped++;

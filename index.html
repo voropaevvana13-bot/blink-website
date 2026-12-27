@@ -538,7 +538,6 @@ footer {
             </fieldset>
             <fieldset class="admin-checks">
               <legend>Источники поиска и загрузки</legend>
-              <label><input id="source-audius" type="checkbox"> Audius (старый источник)</label>
               <label><input id="source-hitmoz" type="checkbox"> HitMoz — чарт и поиск MP3</label>
               <label><input id="source-yandex-music" type="checkbox"> Яндекс Музыка — чарт популярности</label>
               <label class="admin-muted"><input type="checkbox" disabled> LightAudio — адаптер ещё проверяется</label>
@@ -858,9 +857,9 @@ async function loadDiscoveryState() {
     document.getElementById("market-ru").checked = (settings.markets || ["ru","global"]).includes("ru");
     document.getElementById("market-global").checked = (settings.markets || ["ru"]).includes("global");
     const configuredSources = settings.sources || ["audius"];
-    document.getElementById("source-audius").checked = configuredSources.includes("audius");
-    document.getElementById("source-hitmoz").checked = configuredSources.includes("hitmoz");
-    document.getElementById("source-yandex-music").checked = configuredSources.includes("yandex_music");
+    const hasChartSources = configuredSources.some((source) => ["hitmoz", "yandex_music"].includes(source));
+    document.getElementById("source-hitmoz").checked = configuredSources.includes("hitmoz") || !hasChartSources;
+    document.getElementById("source-yandex-music").checked = configuredSources.includes("yandex_music") || !hasChartSources;
     document.getElementById("discovery-auto-publish").checked = false;
     document.getElementById("stat-pending-count").textContent = String(result.pendingCount || 0);
     const isActive = result.schedulerActive === true && settings.enabled === true;
@@ -1559,7 +1558,6 @@ document.getElementById("discovery-settings-form").addEventListener("submit", as
     if (document.getElementById("market-ru").checked) markets.push("ru");
     if (document.getElementById("market-global").checked) markets.push("global");
     const sources = [];
-    if (document.getElementById("source-audius").checked) sources.push("audius");
     if (document.getElementById("source-hitmoz").checked) sources.push("hitmoz");
     if (document.getElementById("source-yandex-music").checked) sources.push("yandex_music");
     if (!sources.length) throw new Error("Выбери хотя бы один источник поиска.");

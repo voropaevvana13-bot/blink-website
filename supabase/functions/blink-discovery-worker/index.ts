@@ -1,4 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
+import decodeAudio from "npm:@audio/decode@4.4.0";
 import {
   collectHitmozTop, collectYandexRussiaChart, searchHitmoz, findHitmozAudio,
   downloadProviderFile, HITMOZ_AUDIO_HOSTS, HITMOZ_COVER_HOSTS,
@@ -322,7 +323,6 @@ async function processTrack(
 
   const tags = Array.isArray(track.tags) ? track.tags.map(cleanText).filter(Boolean) : cleanText(track.tags).split(",").map((v) => v.trim()).filter(Boolean);
   const reasons = getFlagReasons(track, title, tags);
-  reasons.push("Проверка аудио на оригинальность и распознавание версии ещё не подключена. Требуется ручная проверка.");
   let audioKey: string | null = null;
   let coverKey: string | null = null;
   let audioSha256: string | null = null;
@@ -341,6 +341,23 @@ async function processTrack(
 
   // Audio-first rule: never create a discovered-track row without a real audio file.
   if (!audioKey) return { queued: false, downloaded: false, skipped: "audio_download_failed" };
+
+  let fingerprint: FingerprintResult = {
+    configured: false, verified: false, originalVersionVerified: false,
+    provider: "chromaprint+acoustid", reason: "not_run",
+  };
+  try {
+    const storedAudio = await s3.send(new (await import("npm:@aws-sdk/client-s3")).GetObjectCommand({
+      Bucket: BUCKET, Key: audioKey,
+    }));
+    const audioBytes = new Uint8Array(await storedAudio.Body!.transformToByteArray());
+    fingerprint = await getUnverifiedFingerprintState(audioBytes, "", audioDownloadMode || "", title, artists);
+  } catch (error) {
+    fingerprint = { configured: true, verified: false, originalVersionVerified: false,
+      provider: "chromaprint+acoustid", reason: error instanceof Error ? "recognition_input_failed:" + error.message.slice(0, 160) : "recognition_input_failed" };
+  }
+  if (!fingerprint.verified) reasons.push("Автоматическое распознавание не подтвердило совпадение: " + fingerprint.reason + ".");
+  else reasons.push("Chromaprint/AcoustID подтвердил совпадение названия и исполнителя; оригинальность мастер-записи этим не доказывается.");
 
   try {
     coverKey = await downloadCover(track);
@@ -372,6 +389,13 @@ async function processTrack(
     sourceReleaseDate: releaseDate || null,
     audioSha256,
     audioDownloadMode,
+    fingerprintProvider: fingerprint.provider,
+    fingerprintVerified: fingerprint.verified,
+    fingerprintTitle: fingerprint.title || null,
+    fingerprintArtists: fingerprint.artists || [],
+    fingerprintAlbum: fingerprint.album || null,
+    fingerprintAcrid: fingerprint.acrid || null,
+    fingerprintReason: fingerprint.reason,
     downloadErrors,
   };
 
@@ -417,9 +441,15 @@ async function processTrack(
     audio_downloaded: Boolean(audioKey),
     cover_downloaded: Boolean(coverKey),
     audio_sha256: audioSha256,
-    audio_fingerprint: "not_verified",
+    audio_fingerprint: fingerprint.verified ? "matched" : "not_verified",
+    fingerprint_provider: fingerprint.provider,
+    fingerprint_title: fingerprint.title || null,
+    fingerprint_artists: fingerprint.artists || [],
+    fingerprint_album: fingerprint.album || null,
+    fingerprint_acrid: fingerprint.acrid || null,
+    fingerprint_reason: fingerprint.reason,
     original_version_verified: false,
-    version_recognition: "browser_moderation_check_required",
+    version_recognition: fingerprint.verified ? "metadata_match_not_originality_proof" : fingerprint.reason,
     auto_publish_blocked: true,
   };
 
@@ -430,7 +460,9 @@ async function processTrack(
     moderation_reasons: reasons,
     checks,
     detected_metadata: {
-      title, artists, album: cleanText(track.album?.title || track.album_title),
+      title: fingerprint.verified && fingerprint.title ? fingerprint.title : title,
+      artists: fingerprint.verified && fingerprint.artists?.length ? fingerprint.artists : artists,
+      album: cleanText(track.album?.title || track.album_title) || fingerprint.album || null,
       genre: cleanText(track.genre), releaseYear, durationSeconds: Number(track.duration) || null,
     },
     audio_key: audioKey,
@@ -489,21 +521,101 @@ type FingerprintResult = {
 };
 
 async function getUnverifiedFingerprintState(
-  _bytes: Uint8Array,
+  bytes: Uint8Array,
   _contentType: string,
   _extension: string,
-  _expectedTitle: string,
-  _expectedArtists: string[],
+  expectedTitle: string,
+  expectedArtists: string[],
 ): Promise<FingerprintResult> {
-  // Scheduled Edge Functions cannot use the browser's audio decoder. Recognition
-  // is currently performed from the admin browser via Chromaprint + AcoustID.
-  return {
-    configured: false,
-    verified: false,
-    originalVersionVerified: false,
-    provider: "chromaprint+acoustid",
-    reason: "browser_moderation_check_required",
-  };
+  const clientKey = Deno.env.get("ACOUSTID_CLIENT_KEY") || "";
+  const userKey = Deno.env.get("ACOUSTID_USER_KEY") || "";
+  if (!clientKey) {
+    return { configured: false, verified: false, originalVersionVerified: false,
+      provider: "chromaprint+acoustid", reason: "acoustid_client_key_missing" };
+  }
+
+  try {
+    // Decode the downloaded audio on the worker, so recognition does not depend
+    // on an admin opening the dashboard. Chromaprint's AcoustID-compatible test2 preset.
+    const decoded = await decodeAudio(bytes);
+    const channels = Array.isArray(decoded.channelData) ? decoded.channelData : [];
+    const sampleRate = Number(decoded.sampleRate);
+    const duration = channels[0]?.length && sampleRate ? channels[0].length / sampleRate : 0;
+    if (!channels.length || !sampleRate || duration < 10) {
+      return { configured: true, verified: false, originalVersionVerified: false,
+        provider: "chromaprint+acoustid", reason: "decoded_audio_too_short_or_empty" };
+    }
+
+    const mono = channels.length === 1 ? channels[0] : (() => {
+      const left = channels[0], right = channels[1];
+      const out = new Float32Array(Math.min(left.length, right.length));
+      for (let i = 0; i < out.length; i++) out[i] = (left[i] + right[i]) * 0.5;
+      return out;
+    })();
+    const pcm = new Int16Array(mono.length);
+    for (let i = 0; i < mono.length; i++) {
+      const sample = Math.max(-1, Math.min(1, mono[i]));
+      pcm[i] = Math.round(sample * (sample < 0 ? 32768 : 32767));
+    }
+
+    const chromaprint = await import("https://esm.sh/rusty-chromaprint-wasm@0.1.5?bundle");
+    if (typeof chromaprint.default === "function") await chromaprint.default();
+    const result = chromaprint.fingerprintFromSamples(sampleRate, 1, pcm);
+    if (!result?.compressed) throw new Error("Chromaprint did not return a fingerprint.");
+
+    const form = new URLSearchParams({
+      format: "json",
+      duration: String(Math.round(duration)),
+      fingerprint: result.compressed,
+      meta: "recordings+releasegroups+compress",
+    });
+    const headers = new Headers({ "Content-Type": "application/x-www-form-urlencoded" });
+    headers.set("Acoustid-App-Key", clientKey);
+    if (userKey) headers.set("Acoustid-User-Key", userKey);
+    const response = await fetch("https://api.acoustid.org/v2/lookup", {
+      method: "POST", headers, body: form, signal: AbortSignal.timeout(18000),
+    });
+    if (!response.ok) throw new Error("AcoustID returned HTTP " + response.status);
+    const payload = await response.json();
+    if (payload?.status !== "ok") {
+      const code = payload?.error?.code || "unknown";
+      return { configured: true, verified: false, originalVersionVerified: false,
+        provider: "chromaprint+acoustid", reason: "acoustid_error_" + code };
+    }
+
+    const results = Array.isArray(payload.results) ? payload.results : [];
+    const candidates = results.flatMap((entry: any) => (entry.recordings || []).map((recording: any) => ({
+      score: Number(entry.score || 0),
+      title: cleanText(recording.title),
+      artists: Array.isArray(recording.artists) ? recording.artists.map((artist: any) => cleanText(artist.name)).filter(Boolean) : [],
+      album: cleanText(recording.releasegroups?.[0]?.title) || undefined,
+      acrid: cleanText(entry.id) || undefined,
+    })));
+    candidates.sort((a: any, b: any) => b.score - a.score);
+    const best = candidates[0];
+    if (!best) {
+      return { configured: true, verified: false, originalVersionVerified: false,
+        provider: "chromaprint+acoustid", reason: "acoustid_no_catalog_match" };
+    }
+
+    const norm = (value: string) => normalizeExternalKey(value);
+    const titleMatch = norm(best.title) === norm(expectedTitle);
+    const artistMatch = expectedArtists.some((artist) => best.artists.some((candidate: string) => norm(candidate) === norm(artist)));
+    const verified = best.score >= 0.8 && titleMatch && artistMatch;
+    return {
+      configured: true, verified, originalVersionVerified: false,
+      provider: "chromaprint+acoustid",
+      title: best.title, artists: best.artists, album: best.album, acrid: best.acrid,
+      reason: verified ? "acoustid_recording_metadata_match_not_originality_proof"
+        : !titleMatch ? "acoustid_title_mismatch"
+        : !artistMatch ? "acoustid_artist_mismatch" : "acoustid_low_score",
+    };
+  } catch (error) {
+    console.error("Automatic Chromaprint/AcoustID recognition failed:", error);
+    return { configured: true, verified: false, originalVersionVerified: false,
+      provider: "chromaprint+acoustid",
+      reason: error instanceof Error ? "recognition_failed:" + error.message.slice(0, 180) : "recognition_failed" };
+  }
 }
 
 async function autoPublishIfEligible(

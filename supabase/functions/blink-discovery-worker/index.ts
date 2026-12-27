@@ -1,6 +1,6 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import {
-  collectHitmozTop, collectYandexRussiaChart, findHitmozAudio,
+  collectHitmozTop, collectYandexRussiaChart, searchHitmoz, findHitmozAudio,
   downloadProviderFile, HITMOZ_AUDIO_HOSTS, HITMOZ_COVER_HOSTS,
   type ChartCandidate, type AudioCandidate,
 } from "./sources.ts";

@@ -916,7 +916,7 @@ async function loadModerationQueue() {
               <button class="button secondary admin-danger" type="button" data-review-id="${item.id}" data-review-status="rejected">Отклонить</button>
             </div>
           </div>
-          ${audioPreview ? `<audio class="admin-audio" style="max-width:100%;margin-top:12px" controls preload="none" src="${escapeHtml(audioPreview)}"></audio>` : '<p class="admin-muted" style="margin-top:12px">Аудиофайл не скачан. Его можно заменить через редактор.</p>'}
+          ${audioPreview ? `<audio class="admin-audio" style="max-width:100%;margin-top:12px" controls preload="none" src="${escapeHtml(audioPreview)}"></audio><div class="admin-track-actions" style="justify-content:flex-start;margin-top:10px"><button class="button secondary" type="button" data-fingerprint-id="${escapeHtml(item.id)}">Проверить по AcoustID</button></div><p class="admin-muted" data-fingerprint-status="${escapeHtml(item.id)}" style="margin-top:7px">${escapeHtml(item.checks?.fingerprint_reason || "Отпечаток ещё не проверялся.")}</p>` : '<p class="admin-muted" style="margin-top:12px">Аудиофайл не скачан. Его можно заменить через редактор.</p>'}
           ${reasons ? `<ul class="admin-muted" style="margin:14px 0 0 20px;line-height:1.6">${reasons}</ul>` : '<p class="admin-muted" style="margin-top:12px">Причины проверки пока не указаны.</p>'}
           ${track.source_url ? `<p style="margin-top:12px"><a href="${escapeHtml(track.source_url)}" target="_blank" rel="noopener noreferrer" style="color:#ff737d;font-size:12px">Открыть источник ↗</a></p>` : ""}
         </article>`;
@@ -924,6 +924,38 @@ async function loadModerationQueue() {
   } catch (error) {
     list.innerHTML = '<div class="admin-empty">Не удалось загрузить очередь: ' + escapeHtml(error.message) + '</div>';
   }
+}
+
+async function fingerprintModerationItem(itemId, button) {
+  const item = moderationItems.find((entry) => String(entry.id) === String(itemId));
+  const status = document.querySelector('[data-fingerprint-status="' + CSS.escape(String(itemId)) + '"]');
+  if (!item?.audio_preview_url) { if (status) status.textContent = "Нет аудиофайла в карантине."; return; }
+  button.disabled = true;
+  if (status) status.textContent = "Загружаю аудио и строю Chromaprint...";
+  let audioContext;
+  try {
+    const response = await fetch(item.audio_preview_url);
+    if (!response.ok) throw new Error("Не удалось загрузить аудио из B2 (" + response.status + "). Проверь CORS бакета B2.");
+    const bytes = await response.arrayBuffer();
+    if (!bytes.byteLength || bytes.byteLength > 100 * 1024 * 1024) throw new Error("Пустой файл или размер больше 100 МБ.");
+    audioContext = new (window.AudioContext || window.webkitAudioContext)();
+    const decoded = await audioContext.decodeAudioData(bytes.slice(0));
+    if (!decoded.duration || decoded.duration < 10) throw new Error("Слишком короткий файл для отпечатка.");
+    const module = await import("https://esm.sh/rusty-chromaprint-wasm@0.1.5?bundle");
+    if (typeof module.default === "function") await module.default();
+    const samples = decoded.getChannelData(0);
+    const pcm = new Int16Array(samples.length);
+    for (let i = 0; i < samples.length; i++) { const sample = Math.max(-1, Math.min(1, samples[i])); pcm[i] = Math.round(sample * (sample < 0 ? 32768 : 32767)); }
+    const fingerprint = module.fingerprintFromSamples(decoded.sampleRate, 1, pcm);
+    if (!fingerprint?.compressed) throw new Error("Chromaprint не вернул отпечаток.");
+    if (status) status.textContent = "Отпечаток готов. Проверяю AcoustID...";
+    const result = await callStorage("lookup-acoustid-fingerprint", { id: itemId, fingerprint: fingerprint.compressed, durationSeconds: Math.round(decoded.duration) }, adminAccessToken);
+    if (status) status.textContent = result.match
+      ? ("Совпадение: " + (result.match.title || "без названия") + " — " + ((result.match.artists || []).join(", ") || "исполнитель не указан") + " · score " + result.match.score + ". " + result.message)
+      : ("Нет подтверждённого совпадения. " + result.message);
+    await loadModerationQueue();
+  } catch (error) { if (status) status.textContent = error.message || "Проверка не удалась."; }
+  finally { if (audioContext) await audioContext.close().catch(() => {}); button.disabled = false; }
 }
 
 async function refreshAdminDashboard() {
@@ -1533,6 +1565,12 @@ document.addEventListener("click", async (event) => {
   const moderationEditButton = event.target.closest("[data-edit-moderation]");
   if (moderationEditButton) {
     openModerationEditor(moderationEditButton.dataset.editModeration);
+    return;
+  }
+
+  const fingerprintButton = event.target.closest("[data-fingerprint-id]");
+  if (fingerprintButton) {
+    await fingerprintModerationItem(fingerprintButton.dataset.fingerprintId, fingerprintButton);
     return;
   }
 

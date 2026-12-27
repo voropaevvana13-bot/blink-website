@@ -1239,8 +1239,11 @@ async function runMultiSourceDiscovery(settings: Record<string, any>, dryRun: bo
     scanned++;
     try {
       const raw = candidate.raw as Record<string, any>;
-      const album = raw.album ? { title: raw.album } : null;
-      const chart: ChartCandidate = { source: "jamendo", sourceTrackId: String(raw.id), sourceUrl: candidate.pageUrl || "", title: candidate.title, artists: candidate.artists, durationSeconds: candidate.durationSeconds, coverUrl: candidate.coverUrl, chartPosition: null, chartName: "Jamendo downloadable tracks", raw: { album, genres: raw.genres || [], releaseType: album ? "album" : "single", releaseDate: raw.releaseDate, licenseUrl: raw.licenseUrl } };
+      const requestedArtist = seeds.find((seed) => candidate.artists.some((artist) => normalizeExternalKey(artist) === normalizeExternalKey(seed)));
+      if (!requestedArtist) { skipped++; skipReasons.jamendo_artist_mismatch = (skipReasons.jamendo_artist_mismatch || 0) + 1; continue; }
+      const releasedYear = Number(String(raw.releaseDate || "").slice(0, 4));
+      const album = raw.album ? { title: raw.album, year: Number.isInteger(releasedYear) ? releasedYear : null } : null;
+      const chart: ChartCandidate = { source: "jamendo", sourceTrackId: String(raw.id), sourceUrl: candidate.pageUrl || "", title: candidate.title, artists: candidate.artists, durationSeconds: candidate.durationSeconds, coverUrl: candidate.coverUrl, chartPosition: null, chartName: "Jamendo downloadable tracks", raw: { album, genres: raw.genres || [], releaseDate: raw.releaseDate, licenseUrl: raw.licenseUrl } };
       const result = await saveExternalTrack(chart, candidate, ["jamendo:artist_search"], settings, { source: "jamendo", audioHosts: ["jamendo.com"] });
       if (result.queued) { queued++; if (result.downloaded) downloaded++; }
       else { skipped++; const reason = result.skipped || "skipped"; skipReasons[reason] = (skipReasons[reason] || 0) + 1; }
@@ -1353,7 +1356,7 @@ Deno.serve(async (req: Request) => {
     if (runError || !run) return json({ error: "Could not create discovery run." }, 500);
 
     const configuredSources = Array.isArray(settings.sources) ? settings.sources : [];
-    if (requestBody?.trigger === "multi-source" || requestBody?.trigger === "multi-source-dry-run" || configuredSources.some((source: string) => ["hitmoz", "yandex_music"].includes(source))) {
+    if (requestBody?.trigger === "multi-source" || requestBody?.trigger === "multi-source-dry-run" || configuredSources.some((source: string) => ["hitmoz", "yandex_music", "jamendo"].includes(source))) {
       try {
         const result = await runMultiSourceDiscovery(settings, requestBody.trigger === "multi-source-dry-run");
         const summary = { source: "multi-source", ...result };

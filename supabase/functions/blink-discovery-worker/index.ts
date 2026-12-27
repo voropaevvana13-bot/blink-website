@@ -745,7 +745,7 @@ async function saveExternalTrack(
   const suspect = /remix|slowed|sped up|nightcore|reverb|live|karaoke|cover|instrumental/i.test(audio.title);
   const reasons = [
     "Найдено через чарт/поиск HitMoz; перед публикацией проверь совпадение версии.",
-    "Автоматическое распознавание оригинальной записи не подключено — требуется ручная проверка.",
+    "Результат проверки оригинальной версии фиксируется отдельно через ACRCloud; при отсутствии уверенного совпадения трек остаётся в модерации.",
   ];
   if (titleMismatch) reasons.push("Название найденного аудио отличается от названия в чарте.");
   if (!artistMatch) reasons.push("Исполнитель найденного аудио не совпал с исполнителем в чарте.");
@@ -763,8 +763,14 @@ async function saveExternalTrack(
     const type = audioExtension(file.contentType, file.finalUrl);
     if (!type) throw new Error("Unsupported audio format.");
     const hashBuffer = await crypto.subtle.digest("SHA-256", file.bytes);
-    fingerprint = await identifyWithAcrCloud(file.bytes, type.mime, type.ext, title, artists);
-    if (!fingerprint.verified) reasons.push("Проверка аудио ACRCloud не подтвердила оригинальную версию: " + fingerprint.reason + ".");
+    try {
+      fingerprint = await identifyWithAcrCloud(file.bytes, type.mime, type.ext, title, artists);
+    } catch (fingerprintError) {
+      fingerprint = { configured: true, verified: false, originalVersionVerified: false,
+        provider: "acrcloud", reason: "acrcloud_request_failed" };
+      console.error("ACRCloud recognition failed:", fingerprintError);
+    }
+    if (!fingerprint.verified) reasons.push("Проверка аудио ACRCloud не подтвердила совпадение: " + fingerprint.reason + ".");
     audioSha256 = Array.from(new Uint8Array(hashBuffer)).map((n) => n.toString(16).padStart(2, "0")).join("");
     audioKey = "quarantine-audio/" + crypto.randomUUID() + "." + type.ext;
     await s3.send(new PutObjectCommand({
@@ -907,8 +913,15 @@ async function saveExternalTrack(
     release_type: isSingle ? "single" : albumTitle ? "album" : "unknown",
     audio_sha256: audioSha256,
     exact_audio_duplicate_check: exactAudioDuplicateCheck,
-    audio_fingerprint: "not_configured",
-    version_recognition: "not_configured",
+    audio_fingerprint: fingerprint.verified ? "verified" : "not_verified",
+    original_version_verified: fingerprint.originalVersionVerified,
+    fingerprint_provider: fingerprint.provider,
+    fingerprint_title: fingerprint.title || null,
+    fingerprint_artists: fingerprint.artists || [],
+    fingerprint_album: fingerprint.album || null,
+    fingerprint_acrid: fingerprint.acrid || null,
+    fingerprint_reason: fingerprint.reason,
+    version_recognition: fingerprint.verified ? "metadata_match_no_alternate_markers" : fingerprint.reason,
     auto_publish_blockers: [
       ...(!audioKey ? ["audio_missing"] : []),
       ...(!coverKey ? ["cover_missing"] : []),

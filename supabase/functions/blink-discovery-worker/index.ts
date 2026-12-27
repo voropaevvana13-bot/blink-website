@@ -2,7 +2,7 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 import decodeAudio from "npm:@audio/decode@4.4.0";
 import {
   collectHitmozTop, collectYandexRussiaChart, searchHitmoz, findHitmozAudio,
-  downloadProviderFile, HITMOZ_AUDIO_HOSTS, HITMOZ_COVER_HOSTS,
+  downloadProviderFile, searchJamendoTracks, HITMOZ_AUDIO_HOSTS, HITMOZ_COVER_HOSTS,
   type ChartCandidate, type AudioCandidate,
 } from "./sources.ts";
 import {
@@ -827,6 +827,7 @@ async function saveExternalTrack(
   audio: AudioCandidate,
   chartSources: string[],
   settings: Record<string, any>,
+  providerConfig: { source: string; audioHosts: string[] } = { source: "hitmoz", audioHosts: [...HITMOZ_AUDIO_HOSTS] },
 ): Promise<{ queued: boolean; downloaded: boolean; skipped?: string; published?: boolean }> {
   const sourceTrackId = String((audio.raw as Record<string, unknown>).id || "");
   if (!sourceTrackId) return { queued: false, downloaded: false, skipped: "missing_source_id" };
@@ -837,7 +838,7 @@ async function saveExternalTrack(
 
   const { data: existing, error: existingError } = await supabase
     .from("blink_discovered_tracks").select("id")
-    .eq("source", "hitmoz").eq("source_track_id", sourceTrackId).maybeSingle();
+    .eq("source", providerConfig.source).eq("source_track_id", sourceTrackId).maybeSingle();
   if (existingError) throw new Error("Duplicate lookup failed: " + existingError.message);
   if (existing) return { queued: false, downloaded: false, skipped: "duplicate" };
 
@@ -863,7 +864,7 @@ async function saveExternalTrack(
   const downloadErrors: string[] = [];
 
   try {
-    const file = await downloadProviderFile(audio.audioUrl, [...HITMOZ_AUDIO_HOSTS], AUDIO_MAX_BYTES, "audio");
+    const file = await downloadProviderFile(audio.audioUrl, providerConfig.audioHosts, AUDIO_MAX_BYTES, "audio");
     const type = audioExtension(file.contentType, file.finalUrl);
     if (!type) throw new Error("Unsupported audio format.");
     const hashBuffer = await crypto.subtle.digest("SHA-256", file.bytes);
@@ -890,7 +891,7 @@ async function saveExternalTrack(
   if (coverUrl) {
     try {
       const file = await downloadProviderFile(coverUrl,
-        [...HITMOZ_COVER_HOSTS, "avatars.yandex.net"], COVER_MAX_BYTES, "image");
+        [...HITMOZ_COVER_HOSTS, "avatars.yandex.net", "jamendo.com"], COVER_MAX_BYTES, "image");
       const mime = file.contentType.split(";")[0].trim().toLowerCase();
       const ext = mime === "image/jpeg" ? "jpg" : mime === "image/png" ? "png" :
         mime === "image/webp" ? "webp" : null;
@@ -948,6 +949,7 @@ async function saveExternalTrack(
     chart_source_track_id: chart.sourceTrackId,
     chart_source_url: chart.sourceUrl,
     audio_provider: audio.provider,
+    source_provider: providerConfig.source,
     audio_source_url: audio.pageUrl,
     audio_match_score: audio.score,
     audio_sha256: audioSha256,
@@ -986,7 +988,7 @@ async function saveExternalTrack(
   const { data: discovered, error: insertError } = await supabase
     .from("blink_discovered_tracks")
     .insert({
-      source: "hitmoz",
+      source: providerConfig.source,
       source_track_id: sourceTrackId,
       source_url: audio.pageUrl || chart.sourceUrl || null,
       title,
@@ -1014,7 +1016,7 @@ async function saveExternalTrack(
   }
 
   const checks = {
-    source: "hitmoz",
+    source: providerConfig.source,
     chart_sources: chartSources,
     audio_match_score: audio.score,
     title_match: !titleMismatch,
@@ -1147,6 +1149,20 @@ async function runMultiSourceDiscovery(settings: Record<string, any>, dryRun: bo
     }
   }
 
+  const jamendoCandidates: AudioCandidate[] = [];
+  if (sources.includes("jamendo")) {
+    const clientId = Deno.env.get("JAMENDO_CLIENT_ID") || "";
+    if (!clientId) sourceErrors.push("jamendo: JAMENDO_CLIENT_ID secret is not configured");
+    else {
+      const jamendoResults = await Promise.allSettled(seeds.map((artist) => searchJamendoTracks(artist, clientId, 8)));
+      for (let i = 0; i < jamendoResults.length; i++) {
+        const result = jamendoResults[i];
+        if (result.status === "fulfilled") jamendoCandidates.push(...result.value);
+        else sourceErrors.push("jamendo_search_" + seeds[i] + ": " + String(result.reason?.message || result.reason));
+      }
+    }
+  }
+
   const merged = new Map<string, { chart: ChartCandidate; sources: Set<string> }>();
   for (const candidate of [...chartResults.flat(), ...seedCandidates]) {
     const key = normalizeExternalKey(candidate.title + " " + candidate.artists.join(" "));
@@ -1186,6 +1202,7 @@ async function runMultiSourceDiscovery(settings: Record<string, any>, dryRun: bo
         durationSeconds: item.chart.durationSeconds,
       })),
       audioFirstCandidates: audioFirstTracks.length,
+      jamendoCandidates: jamendoCandidates.length,
       downloadsAttempted: 0,
       databaseWrites: 0,
     };
@@ -1214,6 +1231,22 @@ async function runMultiSourceDiscovery(settings: Record<string, any>, dryRun: bo
       skipped++;
       skipReasons.audio_first_processing_error = (skipReasons.audio_first_processing_error || 0) + 1;
       console.error("Audio-first track processing failed:", track.id, error);
+    }
+  }
+
+  for (const candidate of jamendoCandidates) {
+    if (queued >= limit) break;
+    scanned++;
+    try {
+      const raw = candidate.raw as Record<string, any>;
+      const album = raw.album ? { title: raw.album } : null;
+      const chart: ChartCandidate = { source: "jamendo", sourceTrackId: String(raw.id), sourceUrl: candidate.pageUrl || "", title: candidate.title, artists: candidate.artists, durationSeconds: candidate.durationSeconds, coverUrl: candidate.coverUrl, chartPosition: null, chartName: "Jamendo downloadable tracks", raw: { album, genres: raw.genres || [], releaseType: album ? "album" : "single", releaseDate: raw.releaseDate, licenseUrl: raw.licenseUrl } };
+      const result = await saveExternalTrack(chart, candidate, ["jamendo:artist_search"], settings, { source: "jamendo", audioHosts: ["jamendo.com"] });
+      if (result.queued) { queued++; if (result.downloaded) downloaded++; }
+      else { skipped++; const reason = result.skipped || "skipped"; skipReasons[reason] = (skipReasons[reason] || 0) + 1; }
+    } catch (error) {
+      skipped++; skipReasons.jamendo_processing_error = (skipReasons.jamendo_processing_error || 0) + 1;
+      console.error("Jamendo candidate failed:", candidate.title, error);
     }
   }
 
@@ -1266,6 +1299,7 @@ async function runMultiSourceDiscovery(settings: Record<string, any>, dryRun: bo
     chartCounts: chartResults.map((items) => items.length),
     artistWatchlistCount: seedCandidates.length,
     audioFirstCandidates: audioFirstTracks.length,
+    jamendoCandidates: jamendoCandidates.length,
     uniqueCandidates: candidates.length,
     candidateLimit: limit,
     candidatesScanned: scanned,

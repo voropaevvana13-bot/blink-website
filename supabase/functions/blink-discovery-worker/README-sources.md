@@ -6,6 +6,7 @@
 - **Yandex Music Russia chart**: used as a popularity signal. Audio is searched separately through HitMoz; Blink does not try to download from Yandex streams.
 - **Artist watchlist**: searches MACAN, 4К, Баста, Гуф, and Kizaru through the same audio search adapter.
 - **Matching**: normalized title/artist similarity and duration comparison; suspicious version labels reduce the score.
+- **Audio-first pass**: scheduled multi-source runs now scan Audius latest/trending feeds first, download publicly downloadable audio into B2 quarantine, and only then create a moderation record. If the audio download fails, the candidate is skipped instead of creating an empty track row. Chart-derived candidates remain a secondary fallback.
 - **Audio recognition**: the admin moderation page decodes quarantined audio in the browser, creates a Chromaprint fingerprint with the MIT-licensed `rusty-chromaprint-wasm` package, and queries AcoustID from the authenticated Edge Function. AcoustID matches are metadata evidence, not proof of an original studio master.
 - **Safety**: browser-side AcoustID checks never set `original_version_verified`; automatic publication remains blocked. The scheduled worker does not call a paid recognition provider. The browser check requires CORS-enabled access to the signed B2 preview URL.
 HitMoz parser API endpoints currently documented by its public project:

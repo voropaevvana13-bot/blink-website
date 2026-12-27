@@ -486,7 +486,7 @@ type FingerprintResult = {
   reason: string;
 };
 
-async function identifyWithAcrCloud(
+async function getUnverifiedFingerprintState(
   _bytes: Uint8Array,
   _contentType: string,
   _extension: string,
@@ -702,7 +702,7 @@ async function saveExternalTrack(
     if (!type) throw new Error("Unsupported audio format.");
     const hashBuffer = await crypto.subtle.digest("SHA-256", file.bytes);
     try {
-      fingerprint = await identifyWithAcrCloud(file.bytes, type.mime, type.ext, title, artists);
+      fingerprint = await getUnverifiedFingerprintState(file.bytes, type.mime, type.ext, title, artists);
     } catch (fingerprintError) {
       fingerprint = { configured: true, verified: false, originalVersionVerified: false,
         provider: "acrcloud", reason: "acrcloud_request_failed" };

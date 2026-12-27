@@ -585,7 +585,7 @@ async function saveExternalTrack(
       ...(!artistMatch ? ["artist_mismatch"] : []),
       ...(durationDelta !== null && durationDelta > 3 ? ["duration_mismatch"] : []),
       ...(suspect ? ["suspected_alternative_version"] : []),
-      ["audio_fingerprint_unavailable", "original_version_unverified"],
+      ..."audio_fingerprint_unavailable,original_version_unverified".split(","),
     ],
     auto_publish_blocked: true,
     download_errors: downloadErrors,

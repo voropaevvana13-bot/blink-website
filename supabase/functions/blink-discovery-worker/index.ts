@@ -812,7 +812,8 @@ Deno.serve(async (req: Request) => {
       .select("id").single();
     if (runError || !run) return json({ error: "Could not create discovery run." }, 500);
 
-    const configuredSources = Array.isArray(settings.sources) ? settings.sources : [];\n    if (requestBody?.trigger === "multi-source" || requestBody?.trigger === "multi-source-dry-run" || configuredSources.some((source: string) => ["hitmoz", "yandex_music"].includes(source))) {
+    const configuredSources = Array.isArray(settings.sources) ? settings.sources : [];
+    if (requestBody?.trigger === "multi-source" || requestBody?.trigger === "multi-source-dry-run" || configuredSources.some((source: string) => ["hitmoz", "yandex_music"].includes(source))) {
       try {
         const result = await runMultiSourceDiscovery(settings, requestBody.trigger === "multi-source-dry-run");
         const summary = { source: "multi-source", ...result };

@@ -339,6 +339,9 @@ async function processTrack(
     reasons.push("Аудиофайл не удалось поместить в карантин. Его можно загрузить вручную в редакторе.");
   }
 
+  // Audio-first rule: never create a discovered-track row without a real audio file.
+  if (!audioKey) return { queued: false, downloaded: false, skipped: "audio_download_failed" };
+
   try {
     coverKey = await downloadCover(track);
   } catch (error) {
@@ -414,10 +417,9 @@ async function processTrack(
     audio_downloaded: Boolean(audioKey),
     cover_downloaded: Boolean(coverKey),
     audio_sha256: audioSha256,
-    audio_fingerprint: c.audio_fingerprint,
-    original_version_verified: c.original_version_verified === true,
-    version_recognition: "not_configured",
+    audio_fingerprint: "not_verified",
     original_version_verified: false,
+    version_recognition: "browser_moderation_check_required",
     auto_publish_blocked: true,
   };
 
@@ -918,6 +920,24 @@ async function runMultiSourceDiscovery(settings: Record<string, any>, dryRun: bo
   const sources = Array.isArray(settings.sources) ? settings.sources : ["hitmoz", "yandex_music"];
   const chartResults: ChartCandidate[][] = [];
   const sourceErrors: string[] = [];
+  let audioFirstTracks: Record<string, any>[] = [];
+
+  // Fetch actual audio candidates first. Charts remain optional metadata signals.
+  const [latestResult, trendingResult] = await Promise.allSettled([
+    fetchAudiusTracks("/tracks/latest?limit=100"),
+    fetchAudiusTracks("/tracks/trending?limit=100&time=week"),
+  ]);
+  const audioPool: Record<string, any>[] = [];
+  if (latestResult.status === "fulfilled") audioPool.push(...latestResult.value);
+  else sourceErrors.push("audius_latest: " + String(latestResult.reason?.message || latestResult.reason));
+  if (trendingResult.status === "fulfilled") audioPool.push(...trendingResult.value);
+  else sourceErrors.push("audius_trending: " + String(trendingResult.reason?.message || trendingResult.reason));
+  const audioUnique = new Map<string, Record<string, any>>();
+  for (const track of audioPool) {
+    const id = cleanText(track.id);
+    if (id && !audioUnique.has(id)) audioUnique.set(id, track);
+  }
+  audioFirstTracks = [...audioUnique.values()];
 
   if (sources.includes("hitmoz")) {
     try { chartResults.push(await collectHitmozTop(100)); }
@@ -991,6 +1011,7 @@ async function runMultiSourceDiscovery(settings: Record<string, any>, dryRun: bo
         chartSources: [...item.sources], chartPosition: item.chart.chartPosition,
         durationSeconds: item.chart.durationSeconds,
       })),
+      audioFirstCandidates: audioFirstTracks.length,
       downloadsAttempted: 0,
       databaseWrites: 0,
     };
@@ -1000,6 +1021,27 @@ async function runMultiSourceDiscovery(settings: Record<string, any>, dryRun: bo
   let queued = 0, downloaded = 0, skipped = 0;
   const skipReasons: Record<string, number> = {};
   let scanned = 0;
+
+  // Audio-first pass: download public tracks before trying chart-derived URLs.
+  for (const track of audioFirstTracks) {
+    if (queued >= limit) break;
+    scanned++;
+    try {
+      const result = await processTrack(track, Array.isArray(settings.markets) ? settings.markets : ["ru", "global"]);
+      if (result.queued) {
+        queued++;
+        if (result.downloaded) downloaded++;
+      } else {
+        skipped++;
+        const reason = result.skipped || "skipped";
+        skipReasons[reason] = (skipReasons[reason] || 0) + 1;
+      }
+    } catch (error) {
+      skipped++;
+      skipReasons.audio_first_processing_error = (skipReasons.audio_first_processing_error || 0) + 1;
+      console.error("Audio-first track processing failed:", track.id, error);
+    }
+  }
 
   for (const item of candidates) {
     if (queued >= limit) break;
@@ -1049,6 +1091,7 @@ async function runMultiSourceDiscovery(settings: Record<string, any>, dryRun: bo
     dryRun: false,
     chartCounts: chartResults.map((items) => items.length),
     artistWatchlistCount: seedCandidates.length,
+    audioFirstCandidates: audioFirstTracks.length,
     uniqueCandidates: candidates.length,
     candidateLimit: limit,
     candidatesScanned: scanned,

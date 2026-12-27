@@ -534,8 +534,18 @@ footer {
             <fieldset class="admin-checks">
               <legend>Музыкальные направления</legend>
               <label><input id="market-ru" type="checkbox" checked> Русская музыка</label>
-              <label><input id="market-global" type="checkbox" checked> Зарубежная музыка</label>
+              <label><input id="market-global" type="checkbox"> Зарубежная музыка</label>
             </fieldset>
+            <fieldset class="admin-checks">
+              <legend>Источники поиска и загрузки</legend>
+              <label><input id="source-audius" type="checkbox"> Audius (старый источник)</label>
+              <label><input id="source-hitmoz" type="checkbox"> HitMoz — чарт и поиск MP3</label>
+              <label><input id="source-yandex-music" type="checkbox"> Яндекс Музыка — чарт популярности</label>
+              <label class="admin-muted"><input type="checkbox" disabled> LightAudio — адаптер ещё проверяется</label>
+              <label class="admin-muted"><input type="checkbox" disabled> Hitmo.net — адаптер ещё проверяется</label>
+              <label class="admin-muted"><input type="checkbox" disabled> VK Музыка — ждёт доступного источника чарта</label>
+            </fieldset>
+            <p class="admin-muted">Треки из чартов ищутся в аудиоисточниках, проверяются по исполнителю и длительности и попадают только в ручную модерацию. Автопубликация выключена.</p>
             <label class="admin-checkbox"><input id="discovery-auto-publish" type="checkbox" disabled> Автоматическая публикация — выключена до подключения распознавания оригинальности</label>
             <button class="button primary" id="save-discovery-settings" type="submit">Сохранить настройки</button>
             <p id="discovery-settings-message" class="admin-message" role="status" aria-live="polite"></p>
@@ -846,7 +856,11 @@ async function loadDiscoveryState() {
     document.getElementById("discovery-interval").value = String(settings.interval_minutes || 60);
     document.getElementById("discovery-limit").value = String(settings.max_candidates_per_run || 20);
     document.getElementById("market-ru").checked = (settings.markets || ["ru","global"]).includes("ru");
-    document.getElementById("market-global").checked = (settings.markets || ["ru","global"]).includes("global");
+    document.getElementById("market-global").checked = (settings.markets || ["ru"]).includes("global");
+    const configuredSources = settings.sources || ["audius"];
+    document.getElementById("source-audius").checked = configuredSources.includes("audius");
+    document.getElementById("source-hitmoz").checked = configuredSources.includes("hitmoz");
+    document.getElementById("source-yandex-music").checked = configuredSources.includes("yandex_music");
     document.getElementById("discovery-auto-publish").checked = false;
     document.getElementById("stat-pending-count").textContent = String(result.pendingCount || 0);
     const isActive = result.schedulerActive === true && settings.enabled === true;
@@ -1544,11 +1558,17 @@ document.getElementById("discovery-settings-form").addEventListener("submit", as
     const markets = [];
     if (document.getElementById("market-ru").checked) markets.push("ru");
     if (document.getElementById("market-global").checked) markets.push("global");
+    const sources = [];
+    if (document.getElementById("source-audius").checked) sources.push("audius");
+    if (document.getElementById("source-hitmoz").checked) sources.push("hitmoz");
+    if (document.getElementById("source-yandex-music").checked) sources.push("yandex_music");
+    if (!sources.length) throw new Error("Выбери хотя бы один источник поиска.");
     const result = await callStorage("save-discovery-settings", {
       enabled: document.getElementById("discovery-enabled").checked,
       intervalMinutes: Number(document.getElementById("discovery-interval").value),
       maxCandidatesPerRun: Number(document.getElementById("discovery-limit").value),
       markets,
+      sources,
       autoPublish: false
     }, adminAccessToken);
     adminMessage("discovery-settings-message", result.message || "Настройки сохранены.", "success");

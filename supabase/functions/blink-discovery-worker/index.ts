@@ -487,82 +487,20 @@ type FingerprintResult = {
 };
 
 async function identifyWithAcrCloud(
-  bytes: Uint8Array,
-  contentType: string,
-  extension: string,
-  expectedTitle: string,
-  expectedArtists: string[],
+  _bytes: Uint8Array,
+  _contentType: string,
+  _extension: string,
+  _expectedTitle: string,
+  _expectedArtists: string[],
 ): Promise<FingerprintResult> {
-  const host = Deno.env.get("ACRCLOUD_HOST") || "";
-  const accessKey = Deno.env.get("ACRCLOUD_ACCESS_KEY") || "";
-  const accessSecret = Deno.env.get("ACRCLOUD_ACCESS_SECRET") || "";
-  if (!host || !accessKey || !accessSecret) {
-    return { configured: false, verified: false, originalVersionVerified: false,
-      provider: "acrcloud", reason: "acrcloud_credentials_missing" };
-  }
-  if (bytes.byteLength === 0 || bytes.byteLength > 5 * 1024 * 1024) {
-    return { configured: true, verified: false, originalVersionVerified: false,
-      provider: "acrcloud", reason: "sample_size_out_of_range" };
-  }
-  const normalizedHost = host.replace(/^https?:\/\//i, "").replace(/\/$/, "");
-  if (!/^[a-z0-9.-]+$/i.test(normalizedHost) || !normalizedHost.endsWith("acrcloud.com")) {
-    return { configured: true, verified: false, originalVersionVerified: false,
-      provider: "acrcloud", reason: "invalid_acrcloud_host" };
-  }
-
-  const timestamp = Math.floor(Date.now() / 1000).toString();
-  const dataType = "audio";
-  const signatureVersion = "1";
-  const stringToSign = ["POST", "/v1/identify", accessKey, dataType, signatureVersion, timestamp].join("\n");
-  const key = await crypto.subtle.importKey(
-    "raw", new TextEncoder().encode(accessSecret), { name: "HMAC", hash: "SHA-1" }, false, ["sign"],
-  );
-  const signatureBytes = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(stringToSign)));
-  let binary = "";
-  for (const byte of signatureBytes) binary += String.fromCharCode(byte);
-  const signature = btoa(binary);
-
-  const form = new FormData();
-  form.append("access_key", accessKey);
-  form.append("sample_bytes", String(bytes.byteLength));
-  form.append("timestamp", timestamp);
-  form.append("signature", signature);
-  form.append("data_type", dataType);
-  form.append("signature_version", signatureVersion);
-  form.append("sample", new Blob([bytes], { type: contentType }), "blink-sample." + extension);
-
-  const response = await fetch("https://" + normalizedHost + "/v1/identify", {
-    method: "POST", body: form, signal: AbortSignal.timeout(12000),
-  });
-  if (!response.ok) {
-    return { configured: true, verified: false, originalVersionVerified: false,
-      provider: "acrcloud", reason: "acrcloud_http_" + response.status };
-  }
-  const payload = await response.json();
-  if (payload?.status?.code !== 0 || !Array.isArray(payload?.metadata?.music) || !payload.metadata.music.length) {
-    return { configured: true, verified: false, originalVersionVerified: false,
-      provider: "acrcloud", reason: "acrcloud_no_match" };
-  }
-
-  const match = payload.metadata.music[0];
-  const matchedTitle = cleanText(match.title);
-  const matchedArtists = (Array.isArray(match.artists) ? match.artists : [])
-    .map((artist: any) => cleanText(artist?.name)).filter(Boolean);
-  const titleMatches = normalizeExternalKey(matchedTitle) === normalizeExternalKey(expectedTitle);
-  const artistMatches = expectedArtists.some((artist) => matchedArtists.some((matched) =>
-    normalizeExternalKey(artist) === normalizeExternalKey(matched)));
-  const alternateMarkers = /remix|slowed|sped up|nightcore|reverb|live|karaoke|cover|instrumental|edit|version/i;
-  const alternateVersion = alternateMarkers.test(matchedTitle) ||
-    alternateMarkers.test(cleanText(match.album?.name));
-  const verified = titleMatches && artistMatches && !alternateVersion;
-
+  // Scheduled Edge Functions cannot use the browser's audio decoder. Recognition
+  // is currently performed from the admin browser via Chromaprint + AcoustID.
   return {
-    configured: true, verified, originalVersionVerified: verified,
-    provider: "acrcloud", title: matchedTitle, artists: matchedArtists,
-    album: cleanText(match.album?.name), acrid: cleanText(match.acrid),
-    reason: !titleMatches ? "fingerprint_title_mismatch" :
-      !artistMatches ? "fingerprint_artist_mismatch" :
-      alternateVersion ? "fingerprint_alternate_version" : "fingerprint_match_verified",
+    configured: false,
+    verified: false,
+    originalVersionVerified: false,
+    provider: "chromaprint+acoustid",
+    reason: "browser_moderation_check_required",
   };
 }
 

@@ -7,6 +7,7 @@ import {
 import {
   S3Client,
   PutObjectCommand,
+  CopyObjectCommand,
   DeleteObjectCommand,
   ListObjectVersionsCommand,
 } from "npm:@aws-sdk/client-s3";
@@ -471,11 +472,152 @@ function audioExtension(contentType: string, url: string): { ext: string; mime: 
   } as Record<string, { ext: string; mime: string }>)[ext] : null;
 }
 
+async function autoPublishIfEligible(
+  settings: Record<string, any>,
+  discoveredId: string,
+  queueId: string,
+  candidate: {
+    title: string; artists: string[]; album: string | null; genre: string | null;
+    releaseYear: number | null; releaseType: string; durationSeconds: number | null;
+    sourceTrackId: string; audioKey: string | null; coverKey: string | null;
+    checks: Record<string, any>;
+  },
+): Promise<{ published: boolean; reason?: string; trackId?: number }> {
+  if (settings.auto_publish !== true) return { published: false, reason: "auto_publish_disabled" };
+
+  const c = candidate.checks;
+  const blockers: string[] = [];
+  if (!candidate.audioKey || !candidate.coverKey) blockers.push("audio_or_cover_missing");
+  if (!candidate.title || !candidate.artists.length || !candidate.genre ||
+      !candidate.releaseYear || !["album", "single"].includes(candidate.releaseType)) {
+    blockers.push("metadata_incomplete");
+  }
+  if (c.audio_match_score < 95 || c.title_match !== true || c.artist_match !== true) blockers.push("match_not_strong_enough");
+  if (c.suspicious_version_marker === true) blockers.push("suspected_alternative_version");
+  if (c.duration_delta_seconds == null || c.duration_delta_seconds > 3) blockers.push("duration_not_verified");
+  if (c.audio_fingerprint !== "verified" || c.original_version_verified !== true) blockers.push("originality_not_verified");
+  if (c.exact_audio_duplicate_check !== "clear") blockers.push("duplicate_check_not_passed");
+  if (blockers.length) return { published: false, reason: blockers.join(",") };
+
+  const audioKey = candidate.audioKey!;
+  const coverKey = candidate.coverKey!;
+  if (!/^quarantine-audio\/[a-zA-Z0-9-]+\.(mp3|m4a|aac|flac)$/.test(audioKey) ||
+      !/^quarantine-covers\/[a-zA-Z0-9-]+\.(jpg|png|webp)$/.test(coverKey)) {
+    return { published: false, reason: "invalid_quarantine_keys" };
+  }
+
+  const audioExt = audioKey.split(".").pop()!;
+  const coverExt = coverKey.split(".").pop()!;
+  const publicAudioKey = "tracks/" + crypto.randomUUID() + "." + audioExt;
+  const publicCoverKey = "covers/" + crypto.randomUUID() + "." + coverExt;
+  const rollback = async () => {
+    try { await deleteAllVersions(publicAudioKey); } catch (e) { console.error("Auto-publish audio rollback:", e); }
+    try { await deleteAllVersions(publicCoverKey); } catch (e) { console.error("Auto-publish cover rollback:", e); }
+  };
+
+  try {
+    // Re-check the catalog immediately before publishing to reduce duplicate races.
+    const { data: artistMatches, error: artistLookupError } = await supabase
+      .from("artists").select("id,name").in("name", candidate.artists);
+    if (artistLookupError) throw artistLookupError;
+    const existingArtistIds = (artistMatches || []).map((a: any) => a.id);
+    if (existingArtistIds.length) {
+      const { data: duplicates, error: duplicateError } = await supabase
+        .from("tracks").select("id,title,artist_id")
+        .eq("title", candidate.title).in("artist_id", existingArtistIds).limit(1);
+      if (duplicateError) throw duplicateError;
+      if (duplicates?.length) return { published: false, reason: "catalog_duplicate" };
+    }
+
+    await s3.send(new CopyObjectCommand({
+      Bucket: BUCKET, Key: publicAudioKey, CopySource: BUCKET + "/" + audioKey,
+    }));
+    await s3.send(new CopyObjectCommand({
+      Bucket: BUCKET, Key: publicCoverKey, CopySource: BUCKET + "/" + coverKey,
+    }));
+
+    const artistRecords: { id: number }[] = [];
+    for (const artistName of candidate.artists) {
+      let { data: artist, error } = await supabase.from("artists")
+        .select("id").eq("name", artistName).maybeSingle();
+      if (error) throw error;
+      if (!artist) {
+        const created = await supabase.from("artists").insert({ name: artistName })
+          .select("id").single();
+        if (created.error || !created.data) throw created.error || new Error("Artist insert failed");
+        artist = created.data;
+      }
+      artistRecords.push(artist);
+    }
+
+    let albumId: number | null = null;
+    if (candidate.releaseType === "album" && candidate.album) {
+      const existing = await supabase.from("albums").select("id")
+        .eq("title", candidate.album).eq("artist_id", artistRecords[0].id).maybeSingle();
+      if (existing.error) throw existing.error;
+      if (existing.data) albumId = existing.data.id;
+      else {
+        const created = await supabase.from("albums").insert({
+          title: candidate.album, artist_id: artistRecords[0].id,
+          cover_url: publicCoverKey, release_year: candidate.releaseYear,
+        }).select("id").single();
+        if (created.error || !created.data) throw created.error || new Error("Album insert failed");
+        albumId = created.data.id;
+      }
+    }
+
+    const track = await supabase.from("tracks").insert({
+      title: candidate.title, artist_id: artistRecords[0].id, album_id: albumId,
+      genre: candidate.genre, duration_seconds: candidate.durationSeconds,
+      release_year: candidate.releaseYear, audio_path: publicAudioKey,
+      cover_url: publicCoverKey, source_type: "other", source_ref: candidate.sourceTrackId,
+    }).select("id").single();
+    if (track.error || !track.data) throw track.error || new Error("Track insert failed");
+
+    const links = await supabase.from("track_artists").insert(
+      artistRecords.map((artist) => ({ track_id: track.data.id, artist_id: artist.id })),
+    );
+    if (links.error) {
+      await supabase.from("tracks").delete().eq("id", track.data.id);
+      throw links.error;
+    }
+
+    const now = new Date().toISOString();
+    const queueUpdate = await supabase.from("blink_moderation_queue").update({
+      status: "published", reviewed_at: now, reviewed_by: null,
+      published_track_id: track.data.id, updated_at: now,
+    }).eq("id", queueId).eq("status", "pending");
+    if (queueUpdate.error) {
+      await supabase.from("track_artists").delete().eq("track_id", track.data.id);
+      await supabase.from("tracks").delete().eq("id", track.data.id);
+      throw queueUpdate.error;
+    }
+
+    const discoveredUpdate = await supabase.from("blink_discovered_tracks").update({
+      status: "published", linked_track_id: track.data.id,
+      audio_key: publicAudioKey, cover_key: publicCoverKey, updated_at: now,
+    }).eq("id", discoveredId);
+    if (discoveredUpdate.error) throw discoveredUpdate.error;
+
+    // Quarantine cleanup happens only after the public track and moderation state are committed.
+    for (const key of [audioKey, coverKey]) {
+      try { await deleteAllVersions(key); }
+      catch (error) { console.error("Auto-publish quarantine cleanup warning:", key, error); }
+    }
+    return { published: true, trackId: track.data.id };
+  } catch (error) {
+    await rollback();
+    console.error("Auto-publish failed; item remains available for review:", error);
+    return { published: false, reason: "publish_operation_failed" };
+  }
+}
+
 async function saveExternalTrack(
   chart: ChartCandidate,
   audio: AudioCandidate,
   chartSources: string[],
-): Promise<{ queued: boolean; downloaded: boolean; skipped?: string }> {
+  settings: Record<string, any>,
+): Promise<{ queued: boolean; downloaded: boolean; skipped?: string; published?: boolean }> {
   const sourceTrackId = String((audio.raw as Record<string, unknown>).id || "");
   if (!sourceTrackId) return { queued: false, downloaded: false, skipped: "missing_source_id" };
 
@@ -652,7 +794,7 @@ async function saveExternalTrack(
     ],
     auto_publish_blocked: true,
   };
-  const { error: queueError } = await supabase.from("blink_moderation_queue").insert({
+  const { data: queueItem, error: queueError } = await supabase.from("blink_moderation_queue").insert({
     discovered_track_id: discovered.id,
     status: "pending",
     moderation_score: audio.score,
@@ -665,13 +807,28 @@ async function saveExternalTrack(
     },
     audio_key: audioKey,
     cover_key: coverKey,
-  });
-  if (queueError) {
+  }).select("id").single();
+  if (queueError || !queueItem) {
     await supabase.from("blink_discovered_tracks").delete().eq("id", discovered.id);
     for (const key of [audioKey, coverKey].filter(Boolean) as string[]) {
       try { await deleteAllVersions(key); } catch (error) { console.error("External queue rollback failed:", key, error); }
     }
-    throw new Error("Could not create moderation item: " + queueError.message);
+    throw new Error("Could not create moderation item: " + (queueError?.message || "unknown"));
+  }
+
+  const autoResult = await autoPublishIfEligible(settings, discovered.id, queueItem.id, {
+    title, artists, album: albumTitle, genre: genreName, releaseYear,
+    releaseType: isSingle ? "single" : albumTitle ? "album" : "unknown",
+    durationSeconds: chart.durationSeconds || audio.durationSeconds,
+    sourceTrackId, audioKey, coverKey, checks,
+  });
+  if (autoResult.published) return { queued: true, downloaded: true, published: true };
+  if (autoResult.reason && settings.auto_publish === true) {
+    await supabase.from("blink_moderation_queue").update({
+      checks: { ...checks, auto_publish_blocked: true, auto_publish_blockers: [
+        ...(checks.auto_publish_blockers || []), autoResult.reason,
+      ] },
+    }).eq("id", queueItem.id);
   }
   return { queued: true, downloaded: Boolean(audioKey) };
 }
@@ -791,7 +948,7 @@ async function runMultiSourceDiscovery(settings: Record<string, any>, dryRun: bo
         skipReasons.audio_not_found = (skipReasons.audio_not_found || 0) + 1;
         continue;
       }
-      const result = await saveExternalTrack(item.chart, audio, [...item.sources]);
+      const result = await saveExternalTrack(item.chart, audio, [...item.sources], settings);
       if (result.queued) {
         queued++;
         if (result.downloaded) downloaded++;

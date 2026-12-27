@@ -50,3 +50,12 @@ Configure these secrets on the Supabase Edge Function `blink-discovery-worker` b
 The function sends an HMAC-SHA1 signed `POST /v1/identify` multipart request with the downloaded audio. The API accepts samples below 5 MB; oversized samples fail closed. ACRCloud account/project and its music-recognition database are external prerequisites and may be paid after any trial. No credentials are committed to Git. Do not put these secrets in the admin webpage or source control.
 
 Even with ACRCloud configured, auto-publication is only eligible when all other checks pass: complete metadata, high source match score, duration within tolerance, cover and audio uploaded, no exact SHA-256 duplicate, and no alternate-version markers. The ACRCloud match does not prove legal ownership or guarantee that a recording is the original studio master.
+
+
+## Free fingerprint lookup
+
+- Set Supabase Edge Function secret `ACOUSTID_CLIENT_KEY` to the AcoustID application key.
+- From 1 January 2027, AcoustID lookups also require the administrator's personal user key. Store it as `ACOUSTID_USER_KEY` in Supabase Secrets; never put it in website JavaScript or Git.
+- The admin queue button uses browser audio decoding and Chromaprint WASM, then sends only the compressed fingerprint and duration to `blink-storage`.
+- AcoustID results are stored in `blink_moderation_queue.checks`. A strong title/artist match is marked as a metadata match only; it does not verify the original studio version and cannot unlock auto-publication.
+- This is a manual moderation action, not part of the scheduled discovery worker. Unsupported browser codecs or B2 CORS restrictions will cause a visible failure rather than a false pass.

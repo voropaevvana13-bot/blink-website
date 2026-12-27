@@ -168,7 +168,7 @@ function normalizeYandex(entry: Record<string, any>, position: number): ChartCan
     coverUrl,
     chartPosition: Number(entry.chart?.position || position),
     chartName: "Yandex Music Russia",
-    raw: { album: Array.isArray(track.albums) ? track.albums[0] || null : null },
+    raw: { album: Array.isArray(track.albums) ? track.albums[0] || null : null, genres: Array.isArray(track.genres) ? track.genres : [] },
   };
 }
 

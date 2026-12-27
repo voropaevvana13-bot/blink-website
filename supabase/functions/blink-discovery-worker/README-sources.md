@@ -6,10 +6,11 @@
 - **Yandex Music Russia chart**: used as a popularity signal. Audio is searched separately through HitMoz; Blink does not try to download from Yandex streams.
 - **Artist watchlist**: searches MACAN, 4К, Баста, Гуф, and Kizaru through the same audio search adapter.
 - **Matching**: normalized title/artist similarity and duration comparison; suspicious version labels reduce the score.
+- **Audio recognition**: ACRCloud Identification API is called on the downloaded audio using signed multipart requests. The result is compared against chart title and artists; missing credentials, oversized samples, API errors, no-match results, or alternate-version markers all fail closed.
 - **Storage**: matched audio and cover files are placed in B2 quarantine, then a discovered-track row and pending moderation item are created. If DB insertion fails, uploaded B2 objects are rolled back.
 - **Auto-publication pipeline**: an admin setting can permit automatic publication. The worker re-checks metadata, match confidence, duration, suspected alternate versions, exact SHA-256 duplicates, and original-version verification before copying files from quarantine to public B2 paths and creating catalogue rows. Publication is fail-closed; a failed check leaves the item pending in moderation.
 - **Admin settings**: select HitMoz and/or Yandex Music; existing markets and run limits remain.
-- **Safety**: auto-publication is currently blocked for every candidate because audio fingerprinting/original-version recognition is not connected. Enabling the preference does not bypass this gate; candidates remain in manual moderation until those checks can return verified results.
+- **Safety**: auto-publication remains blocked unless ACRCloud identifies the downloaded audio and the returned title/artists match the chart without alternate-version markers. This is a strong catalog match, not a mathematical guarantee that a recording is the original studio master; use manual review for uncertain cases.
 
 HitMoz parser API endpoints currently documented by its public project:
 - `GET https://bakha.me/hitmoz/top?limit=100`
@@ -36,3 +37,16 @@ The existing scheduled worker uses the legacy Audius path when only `audius` is 
 - No cron schedule, production setting, existing track, or moderation row is changed by this branch.
 - Vercel Preview checks cover the website build only; they do not compile or execute Supabase Edge Functions. Validate both Edge Functions in a staging project before deployment.
 - Test with `trigger: "multi-source-dry-run"` first. It collects and returns candidates without uploading files or inserting discovered tracks.
+
+
+## ACRCloud configuration
+
+Configure these secrets on the Supabase Edge Function `blink-discovery-worker` before expecting fingerprint checks to pass:
+
+- `ACRCLOUD_HOST` — project host, e.g. `identify-eu-west-1.acrcloud.com` (use the host shown in the ACRCloud console).
+- `ACRCLOUD_ACCESS_KEY`
+- `ACRCLOUD_ACCESS_SECRET`
+
+The function sends an HMAC-SHA1 signed `POST /v1/identify` multipart request with the downloaded audio. The API accepts samples below 5 MB; oversized samples fail closed. ACRCloud account/project and its music-recognition database are external prerequisites and may be paid after any trial. No credentials are committed to Git. Do not put these secrets in the admin webpage or source control.
+
+Even with ACRCloud configured, auto-publication is only eligible when all other checks pass: complete metadata, high source match score, duration within tolerance, cover and audio uploaded, no exact SHA-256 duplicate, and no alternate-version markers. The ACRCloud match does not prove legal ownership or guarantee that a recording is the original studio master.

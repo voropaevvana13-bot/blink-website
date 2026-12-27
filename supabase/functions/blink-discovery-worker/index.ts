@@ -414,8 +414,8 @@ async function processTrack(
     audio_downloaded: Boolean(audioKey),
     cover_downloaded: Boolean(coverKey),
     audio_sha256: audioSha256,
-    audio_fingerprint: "not_configured",
-    original_version_verified: false,
+    audio_fingerprint: c.audio_fingerprint,
+    original_version_verified: c.original_version_verified === true,
     version_recognition: "not_configured",
     original_version_verified: false,
     auto_publish_blocked: true,
@@ -472,6 +472,98 @@ function audioExtension(contentType: string, url: string): { ext: string; mime: 
     aac: { ext: "aac", mime: "audio/aac" },
     flac: { ext: "flac", mime: "audio/flac" },
   } as Record<string, { ext: string; mime: string }>)[ext] : null;
+}
+
+type FingerprintResult = {
+  configured: boolean;
+  verified: boolean;
+  originalVersionVerified: boolean;
+  provider: string;
+  title?: string;
+  artists?: string[];
+  album?: string;
+  acrid?: string;
+  reason: string;
+};
+
+async function identifyWithAcrCloud(
+  bytes: Uint8Array,
+  contentType: string,
+  extension: string,
+  expectedTitle: string,
+  expectedArtists: string[],
+): Promise<FingerprintResult> {
+  const host = Deno.env.get("ACRCLOUD_HOST") || "";
+  const accessKey = Deno.env.get("ACRCLOUD_ACCESS_KEY") || "";
+  const accessSecret = Deno.env.get("ACRCLOUD_ACCESS_SECRET") || "";
+  if (!host || !accessKey || !accessSecret) {
+    return { configured: false, verified: false, originalVersionVerified: false,
+      provider: "acrcloud", reason: "acrcloud_credentials_missing" };
+  }
+  if (bytes.byteLength === 0 || bytes.byteLength > 5 * 1024 * 1024) {
+    return { configured: true, verified: false, originalVersionVerified: false,
+      provider: "acrcloud", reason: "sample_size_out_of_range" };
+  }
+  const normalizedHost = host.replace(/^https?:\/\//i, "").replace(/\/$/, "");
+  if (!/^[a-z0-9.-]+$/i.test(normalizedHost) || !normalizedHost.endsWith("acrcloud.com")) {
+    return { configured: true, verified: false, originalVersionVerified: false,
+      provider: "acrcloud", reason: "invalid_acrcloud_host" };
+  }
+
+  const timestamp = Math.floor(Date.now() / 1000).toString();
+  const dataType = "audio";
+  const signatureVersion = "1";
+  const stringToSign = ["POST", "/v1/identify", accessKey, dataType, signatureVersion, timestamp].join("\n");
+  const key = await crypto.subtle.importKey(
+    "raw", new TextEncoder().encode(accessSecret), { name: "HMAC", hash: "SHA-1" }, false, ["sign"],
+  );
+  const signatureBytes = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(stringToSign)));
+  let binary = "";
+  for (const byte of signatureBytes) binary += String.fromCharCode(byte);
+  const signature = btoa(binary);
+
+  const form = new FormData();
+  form.append("access_key", accessKey);
+  form.append("sample_bytes", String(bytes.byteLength));
+  form.append("timestamp", timestamp);
+  form.append("signature", signature);
+  form.append("data_type", dataType);
+  form.append("signature_version", signatureVersion);
+  form.append("sample", new Blob([bytes], { type: contentType }), "blink-sample." + extension);
+
+  const response = await fetch("https://" + normalizedHost + "/v1/identify", {
+    method: "POST", body: form, signal: AbortSignal.timeout(12000),
+  });
+  if (!response.ok) {
+    return { configured: true, verified: false, originalVersionVerified: false,
+      provider: "acrcloud", reason: "acrcloud_http_" + response.status };
+  }
+  const payload = await response.json();
+  if (payload?.status?.code !== 0 || !Array.isArray(payload?.metadata?.music) || !payload.metadata.music.length) {
+    return { configured: true, verified: false, originalVersionVerified: false,
+      provider: "acrcloud", reason: "acrcloud_no_match" };
+  }
+
+  const match = payload.metadata.music[0];
+  const matchedTitle = cleanText(match.title);
+  const matchedArtists = (Array.isArray(match.artists) ? match.artists : [])
+    .map((artist: any) => cleanText(artist?.name)).filter(Boolean);
+  const titleMatches = normalizeExternalKey(matchedTitle) === normalizeExternalKey(expectedTitle);
+  const artistMatches = expectedArtists.some((artist) => matchedArtists.some((matched) =>
+    normalizeExternalKey(artist) === normalizeExternalKey(matched)));
+  const alternateMarkers = /remix|slowed|sped up|nightcore|reverb|live|karaoke|cover|instrumental|edit|version/i;
+  const alternateVersion = alternateMarkers.test(matchedTitle) ||
+    alternateMarkers.test(cleanText(match.album?.name));
+  const verified = titleMatches && artistMatches && !alternateVersion;
+
+  return {
+    configured: true, verified, originalVersionVerified: verified,
+    provider: "acrcloud", title: matchedTitle, artists: matchedArtists,
+    album: cleanText(match.album?.name), acrid: cleanText(match.acrid),
+    reason: !titleMatches ? "fingerprint_title_mismatch" :
+      !artistMatches ? "fingerprint_artist_mismatch" :
+      alternateVersion ? "fingerprint_alternate_version" : "fingerprint_match_verified",
+  };
 }
 
 async function autoPublishIfEligible(
@@ -663,6 +755,7 @@ async function saveExternalTrack(
   let audioKey: string | null = null;
   let coverKey: string | null = null;
   let audioSha256: string | null = null;
+  let fingerprint: FingerprintResult = { configured: false, verified: false, originalVersionVerified: false, provider: "acrcloud", reason: "not_run" };
   const downloadErrors: string[] = [];
 
   try {
@@ -670,6 +763,8 @@ async function saveExternalTrack(
     const type = audioExtension(file.contentType, file.finalUrl);
     if (!type) throw new Error("Unsupported audio format.");
     const hashBuffer = await crypto.subtle.digest("SHA-256", file.bytes);
+    fingerprint = await identifyWithAcrCloud(file.bytes, type.mime, type.ext, title, artists);
+    if (!fingerprint.verified) reasons.push("Проверка аудио ACRCloud не подтвердила оригинальную версию: " + fingerprint.reason + ".");
     audioSha256 = Array.from(new Uint8Array(hashBuffer)).map((n) => n.toString(16).padStart(2, "0")).join("");
     audioKey = "quarantine-audio/" + crypto.randomUUID() + "." + type.ext;
     await s3.send(new PutObjectCommand({
@@ -742,8 +837,15 @@ async function saveExternalTrack(
     metadata_complete: Boolean(title && artists.length && genreName && releaseYear && (albumTitle || isSingle)),
     release_type: isSingle ? "single" : albumTitle ? "album" : "unknown",
     audio_sha256_duplicate_check: exactAudioDuplicateCheck,
-    audio_fingerprint: "not_configured",
-    version_recognition: "not_configured",
+    audio_fingerprint: fingerprint.verified ? "verified" : "not_verified",
+    original_version_verified: fingerprint.originalVersionVerified,
+    fingerprint_provider: fingerprint.provider,
+    fingerprint_title: fingerprint.title || null,
+    fingerprint_artists: fingerprint.artists || [],
+    fingerprint_album: fingerprint.album || null,
+    fingerprint_acrid: fingerprint.acrid || null,
+    fingerprint_reason: fingerprint.reason,
+    version_recognition: fingerprint.verified ? "metadata_match_no_alternate_markers" : fingerprint.reason,
     auto_publish_blockers: [
       ...(!audioKey ? ["audio_missing"] : []),
       ...(!coverKey ? ["cover_missing"] : []),
@@ -818,8 +920,7 @@ async function saveExternalTrack(
       ...(durationDelta !== null && durationDelta > 3 ? ["duration_mismatch"] : []),
       ...(suspect ? ["suspected_alternative_version"] : []),
       ...(exactAudioDuplicateCheck !== "clear" ? ["exact_audio_duplicate_check_" + exactAudioDuplicateCheck] : []),
-      "audio_fingerprint_unavailable",
-      "original_version_unverified",
+      ...(fingerprint.verified ? [] : ["audio_fingerprint_unverified", "original_version_unverified"]),
     ],
     auto_publish_blocked: true,
   };

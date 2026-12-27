@@ -950,6 +950,8 @@ async function saveExternalTrack(
     chart_source_url: chart.sourceUrl,
     audio_provider: audio.provider,
     source_provider: providerConfig.source,
+    license_url: cleanText((chart.raw as any).licenseUrl) || null,
+    provider_download_allowed: providerConfig.source === "jamendo" ? true : null,
     audio_source_url: audio.pageUrl,
     audio_match_score: audio.score,
     audio_sha256: audioSha256,

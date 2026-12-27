@@ -546,6 +546,14 @@ async function saveExternalTrack(
     }
   }
 
+  const albumMeta = (chart.raw as any).album || null;
+  const albumTitle = cleanText(albumMeta?.title) || null;
+  const genreName = Array.isArray((chart.raw as any).genres)
+    ? (chart.raw as any).genres.map(cleanText).filter(Boolean).join(", ") || null
+    : null;
+  const yearValue = Number(albumMeta?.year || albumMeta?.releaseYear || 0);
+  const releaseYear = Number.isInteger(yearValue) && yearValue >= 1900 && yearValue <= 2100 ? yearValue : null;
+
   const metadata = {
     chart_sources: chartSources,
     chart_name: chart.chartName,
@@ -571,9 +579,9 @@ async function saveExternalTrack(
       source_url: audio.pageUrl || chart.sourceUrl || null,
       title,
       artists,
-      album: cleanText((chart.raw as any).album?.title) || null,
-      genre: Array.isArray((chart.raw as any).genres) ? (chart.raw as any).genres.map(cleanText).filter(Boolean).join(", ") || null : null,
-      release_year: null,
+      album: albumTitle,
+      genre: genreName,
+      release_year: releaseYear,
       duration_seconds: chart.durationSeconds || audio.durationSeconds,
       cover_url: coverUrl,
       source_metadata: metadata,
@@ -615,8 +623,8 @@ async function saveExternalTrack(
     moderation_reasons: reasons,
     checks,
     detected_metadata: {
-      title, artists, album: null, genre: null,
-      releaseYear: null, durationSeconds: chart.durationSeconds || audio.durationSeconds,
+      title, artists, album: albumTitle, genre: genreName,
+      releaseYear, durationSeconds: chart.durationSeconds || audio.durationSeconds,
     },
     audio_key: audioKey,
     cover_key: coverKey,

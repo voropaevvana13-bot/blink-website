@@ -515,6 +515,7 @@ async function autoPublishIfEligible(
     try { await deleteAllVersions(publicCoverKey); } catch (e) { console.error("Auto-publish cover rollback:", e); }
   };
 
+  let createdTrackId: number | null = null;
   try {
     // Re-check the catalog immediately before publishing to reduce duplicate races.
     const { data: artistMatches, error: artistLookupError } = await supabase
@@ -573,6 +574,7 @@ async function autoPublishIfEligible(
       cover_url: publicCoverKey, source_type: "other", source_ref: candidate.sourceTrackId,
     }).select("id").single();
     if (track.error || !track.data) throw track.error || new Error("Track insert failed");
+    createdTrackId = track.data.id;
 
     const links = await supabase.from("track_artists").insert(
       artistRecords.map((artist) => ({ track_id: track.data.id, artist_id: artist.id })),
@@ -586,11 +588,11 @@ async function autoPublishIfEligible(
     const queueUpdate = await supabase.from("blink_moderation_queue").update({
       status: "published", reviewed_at: now, reviewed_by: null,
       published_track_id: track.data.id, updated_at: now,
-    }).eq("id", queueId).eq("status", "pending");
-    if (queueUpdate.error) {
+    }).eq("id", queueId).eq("status", "pending").select("id").maybeSingle();
+    if (queueUpdate.error || !queueUpdate.data) {
       await supabase.from("track_artists").delete().eq("track_id", track.data.id);
       await supabase.from("tracks").delete().eq("id", track.data.id);
-      throw queueUpdate.error;
+      throw queueUpdate.error || new Error("Moderation item is no longer pending");
     }
 
     const discoveredUpdate = await supabase.from("blink_discovered_tracks").update({
@@ -606,6 +608,16 @@ async function autoPublishIfEligible(
     }
     return { published: true, trackId: track.data.id };
   } catch (error) {
+    if (createdTrackId !== null) {
+      await supabase.from("track_artists").delete().eq("track_id", createdTrackId);
+      await supabase.from("tracks").delete().eq("id", createdTrackId);
+    }
+    await supabase.from("blink_moderation_queue").update({
+      status: "pending", published_track_id: null, reviewed_at: null, reviewed_by: null,
+    }).eq("id", queueId);
+    await supabase.from("blink_discovered_tracks").update({
+      status: "queued", linked_track_id: null, audio_key: audioKey, cover_key: coverKey,
+    }).eq("id", discoveredId);
     await rollback();
     console.error("Auto-publish failed; item remains available for review:", error);
     return { published: false, reason: "publish_operation_failed" };

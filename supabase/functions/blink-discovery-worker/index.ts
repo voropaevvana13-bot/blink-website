@@ -415,6 +415,7 @@ async function processTrack(
     cover_downloaded: Boolean(coverKey),
     audio_sha256: audioSha256,
     audio_fingerprint: "not_configured",
+    original_version_verified: false,
     version_recognition: "not_configured",
     original_version_verified: false,
     auto_publish_blocked: true,

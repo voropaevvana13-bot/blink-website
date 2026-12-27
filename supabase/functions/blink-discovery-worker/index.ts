@@ -863,7 +863,7 @@ async function saveExternalTrack(
       ...(durationDelta !== null && durationDelta > 3 ? ["duration_mismatch"] : []),
       ...(suspect ? ["suspected_alternative_version"] : []),
       ...(exactAudioDuplicateCheck !== "clear" ? ["exact_audio_duplicate_check_" + exactAudioDuplicateCheck] : []),
-      ..."audio_fingerprint_unavailable,original_version_unverified".split(","),
+      ...(fingerprint.verified ? [] : ["audio_fingerprint_unverified", "original_version_unverified"]),
     ],
     auto_publish_blocked: true,
     download_errors: downloadErrors,

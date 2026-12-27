@@ -416,6 +416,7 @@ async function processTrack(
     audio_sha256: audioSha256,
     audio_fingerprint: "not_configured",
     version_recognition: "not_configured",
+    original_version_verified: false,
     auto_publish_blocked: true,
   };
 
@@ -700,6 +701,19 @@ async function saveExternalTrack(
     }
   }
 
+  let exactAudioDuplicateCheck: "clear" | "duplicate" | "check_failed" | "not_checked" = "not_checked";
+  if (audioSha256) {
+    const hashLookup = await supabase.from("blink_discovered_tracks")
+      .select("id").contains("source_metadata", { audio_sha256: audioSha256 }).limit(1);
+    if (hashLookup.error) {
+      exactAudioDuplicateCheck = "check_failed";
+      reasons.push("Не удалось проверить аудиофайл на точный SHA-256-дубль.");
+    } else {
+      exactAudioDuplicateCheck = hashLookup.data?.length ? "duplicate" : "clear";
+      if (exactAudioDuplicateCheck === "duplicate") reasons.push("Обнаружен точный дубль аудиофайла по SHA-256.");
+    }
+  }
+
   const albumMeta = (chart.raw as any).album || null;
   const albumTitle = cleanText(albumMeta?.title || albumMeta?.name) || null;
   const rawGenres = (chart.raw as any).genres;
@@ -726,7 +740,7 @@ async function saveExternalTrack(
     duration_delta_seconds: durationDelta,
     metadata_complete: Boolean(title && artists.length && genreName && releaseYear && (albumTitle || isSingle)),
     release_type: isSingle ? "single" : albumTitle ? "album" : "unknown",
-    audio_sha256_duplicate_check: "not_configured",
+    audio_sha256_duplicate_check: exactAudioDuplicateCheck,
     audio_fingerprint: "not_configured",
     version_recognition: "not_configured",
     auto_publish_blockers: [
@@ -739,6 +753,7 @@ async function saveExternalTrack(
       ...(!artistMatch ? ["artist_mismatch"] : []),
       ...(durationDelta !== null && durationDelta > 3 ? ["duration_mismatch"] : []),
       ...(suspect ? ["suspected_alternative_version"] : []),
+      ...(exactAudioDuplicateCheck !== "clear" ? ["exact_audio_duplicate_check_" + exactAudioDuplicateCheck] : []),
       ..."audio_fingerprint_unavailable,original_version_unverified".split(","),
     ],
     auto_publish_blocked: true,
@@ -788,7 +803,7 @@ async function saveExternalTrack(
     metadata_complete: Boolean(title && artists.length && genreName && releaseYear && (albumTitle || isSingle)),
     release_type: isSingle ? "single" : albumTitle ? "album" : "unknown",
     audio_sha256: audioSha256,
-    exact_audio_duplicate_check: "not_configured",
+    exact_audio_duplicate_check: exactAudioDuplicateCheck,
     audio_fingerprint: "not_configured",
     version_recognition: "not_configured",
     auto_publish_blockers: [
@@ -801,6 +816,7 @@ async function saveExternalTrack(
       ...(!artistMatch ? ["artist_mismatch"] : []),
       ...(durationDelta !== null && durationDelta > 3 ? ["duration_mismatch"] : []),
       ...(suspect ? ["suspected_alternative_version"] : []),
+      ...(exactAudioDuplicateCheck !== "clear" ? ["exact_audio_duplicate_check_" + exactAudioDuplicateCheck] : []),
       "audio_fingerprint_unavailable",
       "original_version_unverified",
     ],

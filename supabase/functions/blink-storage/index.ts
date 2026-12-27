@@ -301,7 +301,7 @@ Deno.serve(async (req: Request) => {
         pendingCount: pendingCount || 0,
         workerConfigured: true,
         schedulerActive: settings?.enabled === true,
-        autoPublishAvailable: false,
+        autoPublishAvailable: true,
       });
     }
 
@@ -334,9 +334,9 @@ Deno.serve(async (req: Request) => {
           markets: [...new Set(markets)],
           interval_minutes: interval,
           max_candidates_per_run: maxCandidates,
-          // Keep auto-publication disabled until audio fingerprinting and original-version
-          // recognition are installed and independently verified.
-          auto_publish: false,
+          // The worker still applies a fail-closed eligibility gate; enabling this setting
+          // never bypasses fingerprint/original-version checks.
+          auto_publish: body.autoPublish === true,
           updated_at: new Date().toISOString(),
         })
         .eq("id", 1)
@@ -353,9 +353,11 @@ Deno.serve(async (req: Request) => {
         settings: data,
         workerConfigured: true,
         schedulerActive: data.enabled === true,
-        autoPublishAvailable: false,
+        autoPublishAvailable: true,
         message: data.enabled
-          ? "Настройки сохранены. Сборщик работает по расписанию и отправляет найденные композиции в ручную модерацию. Автопубликация пока заблокирована."
+          ? (data.auto_publish
+            ? "Настройки сохранены. Автопубликация разрешена, но каждый трек проходит серверные проверки. Если проверка оригинальности или любое обязательное условие не пройдены, трек останется в модерации."
+            : "Настройки сохранены. Найденные композиции отправляются в ручную модерацию.")
           : "Настройки сохранены. Автосборщик поставлен на паузу.",
       });
     }

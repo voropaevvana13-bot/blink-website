@@ -1,0 +1,944 @@
+import { createClient } from "npm:@supabase/supabase-js@2";
+import {
+  collectHitmozTop, collectYandexRussiaChart, searchHitmoz,
+  downloadProviderFile, HITMOZ_AUDIO_HOSTS, HITMOZ_COVER_HOSTS,
+  type ChartCandidate, type AudioCandidate,
+} from "./sources.ts";
+import {
+  S3Client,
+  PutObjectCommand,
+  DeleteObjectCommand,
+  ListObjectVersionsCommand,
+} from "npm:@aws-sdk/client-s3";
+
+const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
+const secretMap = JSON.parse(Deno.env.get("SUPABASE_SECRET_KEYS") || "{}");
+const SERVICE_KEY = secretMap.default;
+const BUCKET = Deno.env.get("B2_BUCKET")!;
+
+const supabase = createClient(SUPABASE_URL, SERVICE_KEY, {
+  auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+});
+
+const s3 = new S3Client({
+  region: Deno.env.get("B2_REGION")!,
+  endpoint: Deno.env.get("B2_ENDPOINT")!,
+  forcePathStyle: true,
+  credentials: {
+    accessKeyId: Deno.env.get("B2_KEY_ID")!,
+    secretAccessKey: Deno.env.get("B2_APPLICATION_KEY")!,
+  },
+});
+
+const AUDIUS = "https://api.audius.co/v1";
+const AUDIO_MAX_BYTES = 100 * 1024 * 1024;
+const COVER_MAX_BYTES = 15 * 1024 * 1024;
+const MAX_DOWNLOADS_PER_RUN = 5;
+
+function json(data: unknown, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+  });
+}
+
+function cleanText(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function getTrackArtists(track: Record<string, any>): string[] {
+  const values = Array.isArray(track.artists)
+    ? track.artists.map((entry: any) => cleanText(entry?.name || entry?.artist_name))
+    : [];
+  if (!values.length && track.user?.name) values.push(cleanText(track.user.name));
+  return [...new Set(values.filter(Boolean))].slice(0, 10);
+}
+
+function getArtworkUrl(track: Record<string, any>): string | null {
+  const artwork = track.artwork;
+  let value = "";
+  if (typeof artwork === "string") value = artwork;
+  else if (artwork && typeof artwork === "object") {
+    value = cleanText(
+      artwork._1000x1000 || artwork["1000x1000"] ||
+      artwork._480x480 || artwork["480x480"] ||
+      artwork._150x150 || artwork["150x150"],
+    );
+  }
+  if (!value) value = cleanText(track.cover_art);
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" || !isAllowedAudiusContentHost(url.hostname)) return null;
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+function getMarket(title: string, artists: string[], tags: string[]): "ru" | "global" {
+  return /[А-Яа-яЁё]/.test([title, ...artists, ...tags].join(" ")) ? "ru" : "global";
+}
+
+function hasParentReference(value: unknown): boolean {
+  if (!value) return false;
+  if (Array.isArray(value)) return value.length > 0;
+  if (typeof value === "object") {
+    const tracks = (value as Record<string, unknown>).tracks;
+    if (Array.isArray(tracks)) return tracks.length > 0;
+    return Object.keys(value as Record<string, unknown>).length > 0;
+  }
+  return Boolean(value);
+}
+
+function hasRemixParent(track: Record<string, any>): boolean {
+  return hasParentReference(track.remix_of ?? track.remixOf);
+}
+
+function hasStemParent(track: Record<string, any>): boolean {
+  return hasParentReference(track.stem_of ?? track.stemOf);
+}
+
+function getFlagReasons(track: Record<string, any>, title: string, tags: string[]): string[] {
+  const reasons: string[] = [];
+  if (hasRemixParent(track)) {
+    reasons.push("Источник помечает композицию как ремикс.");
+  }
+  if (hasStemParent(track)) {
+    reasons.push("Источник связывает композицию с отдельными дорожками/стемами.");
+  }
+
+  const originalFilename = cleanText(track.orig_filename || track.origFilename);
+  const searchText = [title, originalFilename, ...tags].join(" ").toLowerCase();
+  const markers = [
+    "remix", "slowed", "sped up", "sped-up", "nightcore", "reverb",
+    "mashup", "mash-up", "bootleg", "live", "instrumental", "karaoke",
+    "cover", "radio edit", "radio-edit", "club mix", "club-mix",
+    "extended mix", "extended-mix", "acapella", "a cappella", "demo",
+    "_inst.", "-inst.", " inst.",
+  ];
+  for (const marker of markers) {
+    if (searchText.includes(marker)) {
+      reasons.push("В названии, имени файла или тегах обнаружена пометка: " + marker + ".");
+    }
+  }
+  return [...new Set(reasons)];
+}
+
+function audioType(response: Response, track: Record<string, any>) {
+  const header = (response.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+  const filename = cleanText(track.orig_filename || track.origFilename);
+  const filenameExt = filename.includes(".") ? filename.split(".").pop()!.toLowerCase() : "";
+  const types: Record<string, { ext: string; mime: string }> = {
+    "audio/mpeg": { ext: "mp3", mime: "audio/mpeg" },
+    "audio/mp3": { ext: "mp3", mime: "audio/mpeg" },
+    "audio/mp4": { ext: "m4a", mime: "audio/mp4" },
+    "audio/aac": { ext: "aac", mime: "audio/aac" },
+    "audio/flac": { ext: "flac", mime: "audio/flac" },
+    "audio/x-flac": { ext: "flac", mime: "audio/flac" },
+  };
+  if (types[header]) return types[header];
+  const byExt: Record<string, { ext: string; mime: string }> = {
+    mp3: { ext: "mp3", mime: "audio/mpeg" },
+    m4a: { ext: "m4a", mime: "audio/mp4" },
+    aac: { ext: "aac", mime: "audio/aac" },
+    flac: { ext: "flac", mime: "audio/flac" },
+  };
+  return byExt[filenameExt] || null;
+}
+
+async function deleteAllVersions(key: string) {
+  let keyMarker: string | undefined;
+  let versionMarker: string | undefined;
+  let pages = 0;
+  do {
+    const page = await s3.send(new ListObjectVersionsCommand({
+      Bucket: BUCKET, Prefix: key, KeyMarker: keyMarker,
+      VersionIdMarker: versionMarker, MaxKeys: 1000,
+    }));
+    const versions = [...(page.Versions || []), ...(page.DeleteMarkers || [])]
+      .filter((item) => item.Key === key && item.VersionId);
+    for (const item of versions) {
+      await s3.send(new DeleteObjectCommand({
+        Bucket: BUCKET, Key: key, VersionId: item.VersionId,
+      }));
+    }
+    if (!page.IsTruncated) break;
+    keyMarker = page.NextKeyMarker;
+    versionMarker = page.NextVersionIdMarker;
+    pages++;
+    if (pages > 100) throw new Error("Too many object versions to clean up");
+  } while (true);
+}
+
+async function fetchAudiusTracks(path: string): Promise<Record<string, any>[]> {
+  const response = await fetch(AUDIUS + path, {
+    headers: { Accept: "application/json", "User-Agent": "BlinkDiscovery/1.0" },
+    signal: AbortSignal.timeout(25000),
+  });
+  if (!response.ok) throw new Error("Audius API returned HTTP " + response.status);
+  const payload = await response.json();
+  if (payload?.success === false) throw new Error("Audius API reported an unsuccessful response");
+  return Array.isArray(payload?.data) ? payload.data : [];
+}
+
+function isAllowedAudiusContentHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  const trustedSuffixes = [
+    ".audius.co",
+    ".figment.io",
+    ".theblueprint.xyz",
+    ".open-audio-validator.com",
+    ".rickyrombo.com",
+    ".soundmaxx.xyz",
+    ".monophonic.digital",
+  ];
+  return host === "audius.co" || trustedSuffixes.some((suffix) => host.endsWith(suffix));
+}
+
+async function fetchAudiusFile(path: string): Promise<Response> {
+  let currentUrl = new URL(AUDIUS + path);
+  let response = await fetch(currentUrl, {
+    headers: { Accept: "audio/*, application/octet-stream", "User-Agent": "BlinkDiscovery/1.0" },
+    redirect: "manual",
+    signal: AbortSignal.timeout(90000),
+  });
+
+  for (let redirects = 0; redirects < 5; redirects++) {
+    if (![301, 302, 303, 307, 308].includes(response.status)) break;
+    const location = response.headers.get("location");
+    if (!location) throw new Error("Audius returned a redirect without a destination.");
+    const target = new URL(location, currentUrl);
+    if (target.protocol !== "https:" || !isAllowedAudiusContentHost(target.hostname)) {
+      throw new Error("Audius download host is not allow-listed: " + target.hostname);
+    }
+    currentUrl = target;
+    response = await fetch(currentUrl, {
+      headers: { Accept: "audio/*, application/octet-stream", "User-Agent": "BlinkDiscovery/1.0" },
+      redirect: "manual",
+      signal: AbortSignal.timeout(90000),
+    });
+  }
+
+  if ([301, 302, 303, 307, 308].includes(response.status)) {
+    throw new Error("Audius returned too many redirects.");
+  }
+  if (!response.ok) throw new Error("Audius file request returned HTTP " + response.status);
+  if (!isAllowedAudiusContentHost(currentUrl.hostname)) {
+    throw new Error("Audius file response came from a non-allow-listed host.");
+  }
+  return response;
+}
+
+async function downloadAudio(track: Record<string, any>): Promise<{ key: string; sha256: string; mode: string }> {
+  const trackId = encodeURIComponent(String(track.id));
+  let response = await fetchAudiusFile("/tracks/" + trackId + "/download");
+  let type = audioType(response, track);
+  let mode = "original";
+
+  // Audius originals can be WAV/AIFF. Blink currently accepts MP3/M4A/AAC/FLAC,
+  // so fall back to Audius' transcoded MP3 stream instead of storing an unsupported file.
+  if (!type) {
+    await response.body?.cancel().catch(() => {});
+    response = await fetchAudiusFile("/tracks/" + trackId + "/stream");
+    type = audioType(response, { ...track, orig_filename: "blink-stream.mp3" });
+    mode = "stream_mp3";
+  }
+  if (!type) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error("Neither the original nor the MP3 stream has a supported audio format.");
+  }
+
+  const length = Number(response.headers.get("content-length") || 0);
+  if (length > AUDIO_MAX_BYTES) throw new Error("Аудиофайл больше 100 МБ.");
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (!bytes.length || bytes.length > AUDIO_MAX_BYTES) throw new Error("Пустой или слишком большой аудиофайл.");
+
+  const hashBuffer = await crypto.subtle.digest("SHA-256", bytes);
+  const sha256 = Array.from(new Uint8Array(hashBuffer)).map((n) => n.toString(16).padStart(2, "0")).join("");
+  const key = "quarantine-audio/" + crypto.randomUUID() + "." + type.ext;
+  await s3.send(new PutObjectCommand({
+    Bucket: BUCKET, Key: key, Body: bytes, ContentType: type.mime,
+    ContentLength: bytes.byteLength,
+  }));
+  return { key, sha256, mode };
+}
+async function downloadCover(track: Record<string, any>): Promise<string | null> {
+  const url = getArtworkUrl(track);
+  if (!url) return null;
+  const response = await fetch(url, {
+    headers: { Accept: "image/jpeg,image/png,image/webp", "User-Agent": "BlinkDiscovery/1.0" },
+    redirect: "follow",
+    signal: AbortSignal.timeout(30000),
+  });
+  if (!response.ok) return null;
+  try {
+    const finalUrl = new URL(response.url);
+    if (finalUrl.protocol !== "https:" || !isAllowedAudiusContentHost(finalUrl.hostname)) return null;
+  } catch { return null; }
+
+  const length = Number(response.headers.get("content-length") || 0);
+  if (length > COVER_MAX_BYTES) return null;
+  const mime = (response.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+  const extension = mime === "image/jpeg" ? "jpg" : mime === "image/png" ? "png" : mime === "image/webp" ? "webp" : null;
+  if (!extension) return null;
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (!bytes.length || bytes.length > COVER_MAX_BYTES) return null;
+  const key = "quarantine-covers/" + crypto.randomUUID() + "." + extension;
+  await s3.send(new PutObjectCommand({
+    Bucket: BUCKET, Key: key, Body: bytes, ContentType: mime, ContentLength: bytes.byteLength,
+  }));
+  return key;
+}
+
+async function processTrack(
+  track: Record<string, any>,
+  markets: string[],
+): Promise<{ queued: boolean; downloaded: boolean; skipped?: string }> {
+  const trackId = cleanText(track.id);
+  if (!trackId) return { queued: false, downloaded: false, skipped: "missing_id" };
+
+  const title = cleanText(track.title);
+  const artists = getTrackArtists(track);
+  if (!title || !artists.length) return { queued: false, downloaded: false, skipped: "missing_metadata" };
+
+  const market = getMarket(title, artists, Array.isArray(track.tags) ? track.tags.map(cleanText) : cleanText(track.tags).split(",").map((v) => v.trim()));
+  if (markets.length === 1 && !markets.includes(market)) return { queued: false, downloaded: false, skipped: "market_filter" };
+
+  const downloadable = track.is_downloadable === true || track.downloadable === true || track.isDownloadable === true;
+  const gated = track.is_stream_gated === true || track.is_download_gated === true ||
+    track.isStreamGated === true || track.isDownloadGated === true;
+  const unlisted = track.is_unlisted === true || track.isUnlisted === true;
+  if (!downloadable || gated || unlisted) return { queued: false, downloaded: false, skipped: "not_publicly_downloadable" };
+
+  const { data: existing, error: existingError } = await supabase
+    .from("blink_discovered_tracks")
+    .select("id")
+    .eq("source", "audius")
+    .eq("source_track_id", trackId)
+    .maybeSingle();
+  if (existingError) throw new Error("Не удалось проверить дубликат: " + existingError.message);
+  if (existing) return { queued: false, downloaded: false, skipped: "duplicate" };
+
+  const tags = Array.isArray(track.tags) ? track.tags.map(cleanText).filter(Boolean) : cleanText(track.tags).split(",").map((v) => v.trim()).filter(Boolean);
+  const reasons = getFlagReasons(track, title, tags);
+  reasons.push("Проверка аудио на оригинальность и распознавание версии ещё не подключена. Требуется ручная проверка.");
+  let audioKey: string | null = null;
+  let coverKey: string | null = null;
+  let audioSha256: string | null = null;
+  let audioDownloadMode: string | null = null;
+  const downloadErrors: string[] = [];
+
+  try {
+    const audio = await downloadAudio(track);
+    audioKey = audio.key;
+    audioSha256 = audio.sha256;
+    audioDownloadMode = audio.mode;
+  } catch (error) {
+    downloadErrors.push(error instanceof Error ? error.message : "Ошибка загрузки аудио.");
+    reasons.push("Аудиофайл не удалось поместить в карантин. Его можно загрузить вручную в редакторе.");
+  }
+
+  try {
+    coverKey = await downloadCover(track);
+  } catch (error) {
+    downloadErrors.push(error instanceof Error ? error.message : "Ошибка загрузки обложки.");
+    reasons.push("Не удалось автоматически сохранить обложку; её можно заменить вручную.");
+  }
+
+  const artworkUrl = getArtworkUrl(track);
+  const releaseDate = cleanText(track.release_date || track.releaseDate || track.created_at || track.create_date);
+  const year = releaseDate ? new Date(releaseDate).getUTCFullYear() : null;
+  const releaseYear = year && year >= 1900 && year <= 2100 ? year : null;
+  const permalink = cleanText(track.permalink);
+  const sourceUrl = permalink.startsWith("https://") ? permalink : null;
+  const streamUrl = AUDIUS + "/tracks/" + encodeURIComponent(trackId) + "/stream";
+
+  const sourceMetadata = {
+    market,
+    isrc: cleanText(track.isrc) || null,
+    tags,
+    downloadable,
+    streamGated: gated,
+    unlisted,
+    remixOf: track.remix_of || track.remixOf || null,
+    stemOf: track.stem_of || track.stemOf || null,
+    originalFilename: cleanText(track.orig_filename || track.origFilename) || null,
+    playCount: Number(track.play_count || track.playCount || 0),
+    favoriteCount: Number(track.favorite_count || track.favoriteCount || 0),
+    sourceReleaseDate: releaseDate || null,
+    audioSha256,
+    audioDownloadMode,
+    downloadErrors,
+  };
+
+  const { data: discovered, error: insertError } = await supabase
+    .from("blink_discovered_tracks")
+    .insert({
+      source: "audius",
+      source_track_id: trackId,
+      source_url: sourceUrl,
+      title,
+      artists,
+      album: cleanText(track.album?.title || track.album_title) || null,
+      genre: cleanText(track.genre) || null,
+      release_year: releaseYear,
+      duration_seconds: Number.isFinite(Number(track.duration)) ? Math.max(0, Math.round(Number(track.duration))) : null,
+      cover_url: artworkUrl,
+      source_metadata: sourceMetadata,
+      source_audio_url: streamUrl,
+      audio_key: audioKey,
+      cover_key: coverKey,
+      status: "queued",
+      updated_at: new Date().toISOString(),
+    })
+    .select("id")
+    .single();
+
+  if (insertError || !discovered) {
+    for (const key of [audioKey, coverKey].filter(Boolean) as string[]) {
+      try { await deleteAllVersions(key); } catch (cleanupError) {
+        console.error("B2 rollback failed:", key, cleanupError);
+      }
+    }
+    if (insertError?.code === "23505") return { queued: false, downloaded: false, skipped: "duplicate_race" };
+    throw new Error("Не удалось сохранить найденную композицию: " + (insertError?.message || "unknown error"));
+  }
+
+  const checks = {
+    source_downloadable: true,
+    source_stream_gated: false,
+    source_unlisted: false,
+    source_remix_flag: hasRemixParent(track),
+    metadata_flags: reasons.filter((reason) => !reason.startsWith("Проверка аудио")),
+    audio_downloaded: Boolean(audioKey),
+    cover_downloaded: Boolean(coverKey),
+    audio_sha256: audioSha256,
+    audio_fingerprint: "not_configured",
+    version_recognition: "not_configured",
+    auto_publish_blocked: true,
+  };
+
+  const { error: queueError } = await supabase.from("blink_moderation_queue").insert({
+    discovered_track_id: discovered.id,
+    status: "pending",
+    moderation_score: null,
+    moderation_reasons: reasons,
+    checks,
+    detected_metadata: {
+      title, artists, album: cleanText(track.album?.title || track.album_title),
+      genre: cleanText(track.genre), releaseYear, durationSeconds: Number(track.duration) || null,
+    },
+    audio_key: audioKey,
+    cover_key: coverKey,
+  });
+
+  if (queueError) {
+    await supabase.from("blink_discovered_tracks").delete().eq("id", discovered.id);
+    for (const key of [audioKey, coverKey].filter(Boolean) as string[]) {
+      try { await deleteAllVersions(key); } catch (cleanupError) {
+        console.error("B2 rollback after queue insert failed:", key, cleanupError);
+      }
+    }
+    throw new Error("Не удалось создать запись в очереди модерации: " + queueError.message);
+  }
+
+  return { queued: true, downloaded: Boolean(audioKey) };
+}
+
+
+function normalizeExternalKey(value: string): string {
+  return value.toLocaleLowerCase("ru-RU").replace(/ё/g, "е")
+    .replace(/[^\p{L}\p{N}]+/gu, " ").trim().replace(/\s+/g, " ");
+}
+
+function audioExtension(contentType: string, url: string): { ext: string; mime: string } | null {
+  const mime = contentType.split(";")[0].trim().toLowerCase();
+  const byMime: Record<string, { ext: string; mime: string }> = {
+    "audio/mpeg": { ext: "mp3", mime: "audio/mpeg" },
+    "audio/mp3": { ext: "mp3", mime: "audio/mpeg" },
+    "audio/mp4": { ext: "m4a", mime: "audio/mp4" },
+    "audio/aac": { ext: "aac", mime: "audio/aac" },
+    "audio/flac": { ext: "flac", mime: "audio/flac" },
+    "audio/x-flac": { ext: "flac", mime: "audio/flac" },
+  };
+  if (byMime[mime]) return byMime[mime];
+  const ext = url.match(/\.(mp3|m4a|aac|flac)(?:\?|$)/i)?.[1]?.toLowerCase();
+  return ext ? ({
+    mp3: { ext: "mp3", mime: "audio/mpeg" },
+    m4a: { ext: "m4a", mime: "audio/mp4" },
+    aac: { ext: "aac", mime: "audio/aac" },
+    flac: { ext: "flac", mime: "audio/flac" },
+  } as Record<string, { ext: string; mime: string }>)[ext] : null;
+}
+
+async function saveExternalTrack(
+  chart: ChartCandidate,
+  audio: AudioCandidate,
+  chartSources: string[],
+): Promise<{ queued: boolean; downloaded: boolean; skipped?: string }> {
+  const sourceTrackId = String((audio.raw as Record<string, unknown>).id || "");
+  if (!sourceTrackId) return { queued: false, downloaded: false, skipped: "missing_source_id" };
+
+  const title = cleanText(chart.title);
+  const artists = chart.artists.filter(Boolean);
+  if (!title || !artists.length) return { queued: false, downloaded: false, skipped: "missing_metadata" };
+
+  const { data: existing, error: existingError } = await supabase
+    .from("blink_discovered_tracks").select("id")
+    .eq("source", "hitmoz").eq("source_track_id", sourceTrackId).maybeSingle();
+  if (existingError) throw new Error("Duplicate lookup failed: " + existingError.message);
+  if (existing) return { queued: false, downloaded: false, skipped: "duplicate" };
+
+  const titleMismatch = normalizeExternalKey(title) !== normalizeExternalKey(audio.title);
+  const artistMatch = artists.some((artist) => audio.artists.some((candidate) =>
+    normalizeExternalKey(candidate) === normalizeExternalKey(artist)));
+  const durationDelta = chart.durationSeconds && audio.durationSeconds
+    ? Math.abs(chart.durationSeconds - audio.durationSeconds) : null;
+  const suspect = /remix|slowed|sped up|nightcore|reverb|live|karaoke|cover|instrumental/i.test(audio.title);
+  const reasons = [
+    "Найдено через чарт/поиск HitMoz; перед публикацией проверь совпадение версии.",
+    "Автоматическое распознавание оригинальной записи не подключено — требуется ручная проверка.",
+  ];
+  if (titleMismatch) reasons.push("Название найденного аудио отличается от названия в чарте.");
+  if (!artistMatch) reasons.push("Исполнитель найденного аудио не совпал с исполнителем в чарте.");
+  if (durationDelta !== null && durationDelta > 8) reasons.push("Длительность отличается более чем на 8 секунд.");
+  if (suspect) reasons.push("В названии обнаружен признак ремикса/альтернативной версии.");
+
+  let audioKey: string | null = null;
+  let coverKey: string | null = null;
+  let audioSha256: string | null = null;
+  const downloadErrors: string[] = [];
+
+  try {
+    const file = await downloadProviderFile(audio.audioUrl, [...HITMOZ_AUDIO_HOSTS], AUDIO_MAX_BYTES, "audio");
+    const type = audioExtension(file.contentType, file.finalUrl);
+    if (!type) throw new Error("Unsupported audio format.");
+    const hashBuffer = await crypto.subtle.digest("SHA-256", file.bytes);
+    audioSha256 = Array.from(new Uint8Array(hashBuffer)).map((n) => n.toString(16).padStart(2, "0")).join("");
+    audioKey = "quarantine-audio/" + crypto.randomUUID() + "." + type.ext;
+    await s3.send(new PutObjectCommand({
+      Bucket: BUCKET, Key: audioKey, Body: file.bytes,
+      ContentType: type.mime, ContentLength: file.bytes.byteLength,
+    }));
+  } catch (error) {
+    downloadErrors.push(error instanceof Error ? error.message : "Audio download failed.");
+    reasons.push("Не удалось скачать аудио автоматически; можно загрузить файл вручную.");
+  }
+
+  const coverUrl = audio.coverUrl || chart.coverUrl;
+  if (coverUrl) {
+    try {
+      const file = await downloadProviderFile(coverUrl,
+        [...HITMOZ_COVER_HOSTS, "avatars.yandex.net"], COVER_MAX_BYTES, "image");
+      const mime = file.contentType.split(";")[0].trim().toLowerCase();
+      const ext = mime === "image/jpeg" ? "jpg" : mime === "image/png" ? "png" :
+        mime === "image/webp" ? "webp" : null;
+      if (ext) {
+        coverKey = "quarantine-covers/" + crypto.randomUUID() + "." + ext;
+        await s3.send(new PutObjectCommand({
+          Bucket: BUCKET, Key: coverKey, Body: file.bytes,
+          ContentType: mime, ContentLength: file.bytes.byteLength,
+        }));
+      }
+    } catch (error) {
+      downloadErrors.push(error instanceof Error ? error.message : "Cover download failed.");
+      reasons.push("Не удалось автоматически сохранить обложку.");
+    }
+  }
+
+  const metadata = {
+    chart_sources: chartSources,
+    chart_name: chart.chartName,
+    chart_position: chart.chartPosition,
+    chart_source_track_id: chart.sourceTrackId,
+    chart_source_url: chart.sourceUrl,
+    audio_provider: audio.provider,
+    audio_source_url: audio.pageUrl,
+    audio_match_score: audio.score,
+    audio_sha256: audioSha256,
+    title_match: !titleMismatch,
+    artist_match: artistMatch,
+    duration_delta_seconds: durationDelta,
+    auto_publish_blocked: true,
+    download_errors: downloadErrors,
+  };
+
+  const { data: discovered, error: insertError } = await supabase
+    .from("blink_discovered_tracks")
+    .insert({
+      source: "hitmoz",
+      source_track_id: sourceTrackId,
+      source_url: audio.pageUrl || chart.sourceUrl || null,
+      title,
+      artists,
+      album: null,
+      genre: null,
+      release_year: null,
+      duration_seconds: chart.durationSeconds || audio.durationSeconds,
+      cover_url: coverUrl,
+      source_metadata: metadata,
+      source_audio_url: audio.pageUrl,
+      audio_key: audioKey,
+      cover_key: coverKey,
+      status: "queued",
+      updated_at: new Date().toISOString(),
+    })
+    .select("id").single();
+
+  if (insertError || !discovered) {
+    for (const key of [audioKey, coverKey].filter(Boolean) as string[]) {
+      try { await deleteAllVersions(key); } catch (error) { console.error("External B2 rollback failed:", key, error); }
+    }
+    if (insertError?.code === "23505") return { queued: false, downloaded: false, skipped: "duplicate_race" };
+    throw new Error("Could not save discovered track: " + (insertError?.message || "unknown"));
+  }
+
+  const checks = {
+    source: "hitmoz",
+    chart_sources: chartSources,
+    audio_match_score: audio.score,
+    title_match: !titleMismatch,
+    artist_match: artistMatch,
+    duration_delta_seconds: durationDelta,
+    suspicious_version_marker: suspect,
+    audio_downloaded: Boolean(audioKey),
+    cover_downloaded: Boolean(coverKey),
+    audio_sha256: audioSha256,
+    audio_fingerprint: "not_configured",
+    version_recognition: "not_configured",
+    auto_publish_blocked: true,
+  };
+  const { error: queueError } = await supabase.from("blink_moderation_queue").insert({
+    discovered_track_id: discovered.id,
+    status: "pending",
+    moderation_score: audio.score,
+    moderation_reasons: reasons,
+    checks,
+    detected_metadata: {
+      title, artists, album: null, genre: null,
+      releaseYear: null, durationSeconds: chart.durationSeconds || audio.durationSeconds,
+    },
+    audio_key: audioKey,
+    cover_key: coverKey,
+  });
+  if (queueError) {
+    await supabase.from("blink_discovered_tracks").delete().eq("id", discovered.id);
+    for (const key of [audioKey, coverKey].filter(Boolean) as string[]) {
+      try { await deleteAllVersions(key); } catch (error) { console.error("External queue rollback failed:", key, error); }
+    }
+    throw new Error("Could not create moderation item: " + queueError.message);
+  }
+  return { queued: true, downloaded: Boolean(audioKey) };
+}
+
+async function runMultiSourceDiscovery(settings: Record<string, any>, dryRun: boolean) {
+  const sources = Array.isArray(settings.sources) ? settings.sources : ["hitmoz", "yandex_music"];
+  const chartResults: ChartCandidate[][] = [];
+  const sourceErrors: string[] = [];
+
+  if (sources.includes("hitmoz")) {
+    try { chartResults.push(await collectHitmozTop(100)); }
+    catch (error) { sourceErrors.push("hitmoz_chart: " + String(error instanceof Error ? error.message : error)); }
+  }
+  if (sources.includes("yandex_music")) {
+    try { chartResults.push(await collectYandexRussiaChart(Deno.env.get("YANDEX_MUSIC_TOKEN") || undefined)); }
+    catch (error) { sourceErrors.push("yandex_chart: " + String(error instanceof Error ? error.message : error)); }
+  }
+
+  const seeds = ["MACAN", "4К", "Баста", "Гуф", "Kizaru"];
+  const seedResults = await Promise.allSettled(seeds.map((artist) => searchHitmoz(artist, 8)));
+  const seedCandidates: ChartCandidate[] = [];
+  for (let i = 0; i < seedResults.length; i++) {
+    const result = seedResults[i];
+    if (result.status === "rejected") {
+      sourceErrors.push("artist_search_" + seeds[i] + ": " + String(result.reason?.message || result.reason));
+      continue;
+    }
+    for (const item of result.value) {
+      seedCandidates.push({
+        source: "artist_search",
+        sourceTrackId: String((item.raw as Record<string, unknown>).id || item.audioUrl),
+        sourceUrl: item.pageUrl || "",
+        title: item.title,
+        artists: item.artists,
+        durationSeconds: item.durationSeconds,
+        coverUrl: item.coverUrl,
+        chartPosition: null,
+        chartName: "Artist watchlist: " + seeds[i],
+        raw: { audioUrl: item.audioUrl, score: item.score, id: (item.raw as Record<string, unknown>).id },
+      });
+    }
+  }
+
+  const merged = new Map<string, { chart: ChartCandidate; sources: Set<string> }>();
+  for (const candidate of [...chartResults.flat(), ...seedCandidates]) {
+    const key = normalizeExternalKey(candidate.title + " " + candidate.artists.join(" "));
+    if (!key) continue;
+    const existing = merged.get(key);
+    if (existing) existing.sources.add(candidate.source + ":" + candidate.chartName);
+    else merged.set(key, { chart: candidate, sources: new Set([candidate.source + ":" + candidate.chartName]) });
+  }
+
+  const candidates = [...merged.values()].sort((a, b) =>
+    b.sources.size - a.sources.size ||
+    (a.chart.chartPosition || 9999) - (b.chart.chartPosition || 9999));
+  if (dryRun) {
+    return {
+      dryRun: true,
+      chartCounts: chartResults.map((items) => items.length),
+      artistWatchlistCount: seedCandidates.length,
+      uniqueCandidates: candidates.length,
+      sourceErrors,
+      sample: candidates.slice(0, 20).map((item) => ({
+        title: item.chart.title, artists: item.chart.artists,
+        chartSources: [...item.sources], chartPosition: item.chart.chartPosition,
+        durationSeconds: item.chart.durationSeconds,
+      })),
+      downloadsAttempted: 0,
+      databaseWrites: 0,
+    };
+  }
+
+  const limit = Math.min(MAX_DOWNLOADS_PER_RUN, Math.max(1, Number(settings.max_candidates_per_run) || 5));
+  let queued = 0, downloaded = 0, skipped = 0;
+  const skipReasons: Record<string, number> = {};
+  let scanned = 0;
+
+  for (const item of candidates) {
+    if (queued >= limit) break;
+    scanned++;
+    try {
+      let audio: AudioCandidate | null = null;
+      const directUrl = (item.chart.raw as Record<string, unknown>).download ||
+        (item.chart.raw as Record<string, unknown>).audioUrl;
+      if (typeof directUrl === "string" && directUrl.startsWith("https://")) {
+        audio = {
+          provider: "hitmoz",
+          pageUrl: item.chart.sourceUrl || null,
+          audioUrl: directUrl,
+          title: item.chart.title,
+          artists: item.chart.artists,
+          durationSeconds: item.chart.durationSeconds,
+          coverUrl: item.chart.coverUrl,
+          score: 100,
+          raw: { id: item.chart.sourceTrackId },
+        };
+      } else {
+        const matches = await searchHitmoz(item.chart.artists.join(" ") + " " + item.chart.title, 12);
+        audio = matches
+          .map((candidate) => ({ ...candidate, score: Math.min(candidate.score, 100) }))
+          .sort((a, b) => b.score - a.score)[0] || null;
+      }
+      if (!audio || audio.score < 70) {
+        skipped++;
+        skipReasons.audio_not_found = (skipReasons.audio_not_found || 0) + 1;
+        continue;
+      }
+      const result = await saveExternalTrack(item.chart, audio, [...item.sources]);
+      if (result.queued) {
+        queued++;
+        if (result.downloaded) downloaded++;
+      } else {
+        skipped++;
+        const reason = result.skipped || "skipped";
+        skipReasons[reason] = (skipReasons[reason] || 0) + 1;
+      }
+    } catch (error) {
+      skipped++;
+      skipReasons.processing_error = (skipReasons.processing_error || 0) + 1;
+      console.error("Multi-source candidate failed:", item.chart.title, error);
+    }
+  }
+
+  return {
+    dryRun: false,
+    chartCounts: chartResults.map((items) => items.length),
+    artistWatchlistCount: seedCandidates.length,
+    uniqueCandidates: candidates.length,
+    candidateLimit: limit,
+    candidatesScanned: scanned,
+    queued, downloaded, skipped,
+    skipReasons,
+    sourceErrors,
+    autoPublishBlocked: true,
+  };
+}
+
+Deno.serve(async (req: Request) => {
+  if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
+
+  try {
+    if (!SERVICE_KEY || !BUCKET || !Deno.env.get("B2_KEY_ID") ||
+        !Deno.env.get("B2_APPLICATION_KEY") || !Deno.env.get("B2_ENDPOINT") ||
+        !Deno.env.get("B2_REGION")) {
+      return json({ error: "Server configuration is incomplete." }, 500);
+    }
+
+    const token = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
+    if (!token) return json({ error: "Unauthorized" }, 401);
+    const { data: valid, error: authError } = await supabase.rpc(
+      "blink_validate_discovery_secret", { p_token: token },
+    );
+    if (authError || valid !== true) return json({ error: "Unauthorized" }, 401);
+    const requestBody = await req.json().catch(() => ({}));
+    const manualTest = requestBody?.trigger === "manual-test";
+
+    const { data: settings, error: settingsError } = await supabase
+      .from("blink_discovery_settings").select("*").eq("id", 1).single();
+    if (settingsError || !settings) return json({ error: "Discovery settings are unavailable." }, 500);
+    if (settings.enabled !== true) return json({ success: true, skipped: true, reason: "disabled" });
+
+    const intervalMinutes = Math.max(60, Number(settings.interval_minutes) || 60);
+    const { data: latestRun, error: latestError } = await supabase
+      .from("blink_discovery_runs").select("started_at")
+      .order("started_at", { ascending: false }).limit(1).maybeSingle();
+    if (latestError) return json({ error: "Could not read previous discovery run." }, 500);
+    if (!manualTest && latestRun?.started_at) {
+      const elapsed = Date.now() - new Date(latestRun.started_at).getTime();
+      if (elapsed < intervalMinutes * 60 * 1000 - 30000) {
+        return json({ success: true, skipped: true, reason: "interval_not_elapsed" });
+      }
+    }
+
+    const { data: run, error: runError } = await supabase
+      .from("blink_discovery_runs")
+      .insert({ status: "running", summary: { source: "audius", mode: "mix" } })
+      .select("id").single();
+    if (runError || !run) return json({ error: "Could not create discovery run." }, 500);
+
+    if (requestBody?.trigger === "multi-source" || requestBody?.trigger === "multi-source-dry-run") {
+      try {
+        const result = await runMultiSourceDiscovery(settings, requestBody.trigger === "multi-source-dry-run");
+        const summary = { source: "multi-source", ...result };
+        const { error: completeError } = await supabase.from("blink_discovery_runs")
+          .update({
+            status: "completed",
+            completed_at: new Date().toISOString(),
+            discovered_count: Number((result as any).queued || 0),
+            downloaded_count: Number((result as any).downloaded || 0),
+            queued_count: Number((result as any).queued || 0),
+            published_count: 0,
+            summary,
+            error_message: (result as any).sourceErrors?.length ? (result as any).sourceErrors.join(" | ") : null,
+          }).eq("id", run.id);
+        if (completeError) throw new Error("Could not finalize multi-source run: " + completeError.message);
+        return json({ success: true, runId: run.id, ...result });
+      } catch (error) {
+        await supabase.from("blink_discovery_runs").update({
+          status: "failed", completed_at: new Date().toISOString(),
+          error_message: error instanceof Error ? error.message : "Multi-source discovery failed",
+        }).eq("id", run.id);
+        throw error;
+      }
+    }
+
+    let latestTracks: Record<string, any>[] = [];
+    let trendingTracks: Record<string, any>[] = [];
+    const sourceErrors: string[] = [];
+    const [latestResult, trendingResult] = await Promise.allSettled([
+      fetchAudiusTracks("/tracks/latest?limit=100"),
+      fetchAudiusTracks("/tracks/trending?limit=100&time=week"),
+    ]);
+    if (latestResult.status === "fulfilled") latestTracks = latestResult.value;
+    else sourceErrors.push("latest: " + String(latestResult.reason?.message || latestResult.reason));
+    if (trendingResult.status === "fulfilled") trendingTracks = trendingResult.value;
+    else sourceErrors.push("trending: " + String(trendingResult.reason?.message || trendingResult.reason));
+
+    try {
+      if (!latestTracks.length && !trendingTracks.length) {
+        throw new Error(sourceErrors.join("; ") || "Audius returned no tracks.");
+      }
+      // Interleave trending and latest tracks so the "mix" mode does not fill
+      // the entire batch with only the first page of recent uploads.
+      const merged = new Map<string, Record<string, any>>();
+      const candidatePool: Record<string, any>[] = [];
+      const maxPool = Math.max(latestTracks.length, trendingTracks.length);
+      for (let index = 0; index < maxPool; index++) {
+        const trending = trendingTracks[index];
+        const latest = latestTracks[index];
+        if (trending) candidatePool.push(trending);
+        if (latest) candidatePool.push(latest);
+      }
+      for (const track of candidatePool) {
+        const id = cleanText(track.id);
+        if (id && !merged.has(id)) merged.set(id, track);
+      }
+      const markets = Array.isArray(settings.markets) ? settings.markets : ["ru", "global"];
+      // Scan the full 200-item discovery batch, but cap the number of items
+      // actually saved into moderation and downloaded to quarantine.
+      const candidates = [...merged.values()];
+
+      let queuedCount = 0;
+      let downloadedCount = 0;
+      let skippedCount = 0;
+      let scannedCount = 0;
+      const skipReasons: Record<string, number> = {};
+      const candidateLimit = Math.min(MAX_DOWNLOADS_PER_RUN, Number(settings.max_candidates_per_run) || 20);
+
+      for (const track of candidates) {
+        if (queuedCount >= candidateLimit) break;
+        scannedCount++;
+        try {
+          const result = await processTrack(track, markets);
+          if (result.queued) {
+            queuedCount++;
+            if (result.downloaded) downloadedCount++;
+          } else {
+            skippedCount++;
+            const reason = result.skipped || "skipped";
+            skipReasons[reason] = (skipReasons[reason] || 0) + 1;
+          }
+        } catch (error) {
+          skippedCount++;
+          skipReasons.processing_error = (skipReasons.processing_error || 0) + 1;
+          console.error("Track processing failed:", track.id, error);
+        }
+      }
+
+      const summary = {
+        source: "audius",
+        mode: "mix",
+        markets,
+        latest_count: latestTracks.length,
+        trending_count: trendingTracks.length,
+        unique_candidates: merged.size,
+        candidate_limit: candidateLimit,
+        candidates_scanned: scannedCount,
+        queued: queuedCount,
+        downloaded: downloadedCount,
+        skipped: skippedCount,
+        skip_reasons: skipReasons,
+        source_errors: sourceErrors,
+        auto_publish_blocked: true,
+        auto_publish_reason: "Audio fingerprinting and original-version recognition are not configured.",
+      };
+
+      const { error: completeError } = await supabase
+        .from("blink_discovery_runs")
+        .update({
+          status: "completed",
+          completed_at: new Date().toISOString(),
+          discovered_count: queuedCount,
+          downloaded_count: downloadedCount,
+          queued_count: queuedCount,
+          published_count: 0,
+          summary,
+          error_message: sourceErrors.length ? sourceErrors.join(" | ") : null,
+        })
+        .eq("id", run.id);
+      if (completeError) throw new Error("Could not finalize run: " + completeError.message);
+
+      return json({ success: true, runId: run.id, ...summary });
+    } catch (error) {
+      await supabase.from("blink_discovery_runs").update({
+        status: "failed",
+        completed_at: new Date().toISOString(),
+        error_message: error instanceof Error ? error.message : "Discovery run failed",
+      }).eq("id", run.id);
+      throw error;
+    }
+  } catch (error) {
+    console.error("Blink discovery worker failed:", error);
+    return json({ error: error instanceof Error ? error.message : "Internal worker error" }, 500);
+  }
+});

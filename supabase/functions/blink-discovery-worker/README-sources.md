@@ -6,12 +6,8 @@
 - **Yandex Music Russia chart**: used as a popularity signal. Audio is searched separately through HitMoz; Blink does not try to download from Yandex streams.
 - **Artist watchlist**: searches MACAN, 4К, Баста, Гуф, and Kizaru through the same audio search adapter.
 - **Matching**: normalized title/artist similarity and duration comparison; suspicious version labels reduce the score.
-- **Audio recognition**: ACRCloud Identification API is called on the downloaded audio using signed multipart requests. The result is compared against chart title and artists; missing credentials, oversized samples, API errors, no-match results, or alternate-version markers all fail closed.
-- **Storage**: matched audio and cover files are placed in B2 quarantine, then a discovered-track row and pending moderation item are created. If DB insertion fails, uploaded B2 objects are rolled back.
-- **Auto-publication pipeline**: an admin setting can permit automatic publication. The worker re-checks metadata, match confidence, duration, suspected alternate versions, exact SHA-256 duplicates, and original-version verification before copying files from quarantine to public B2 paths and creating catalogue rows. Publication is fail-closed; a failed check leaves the item pending in moderation.
-- **Admin settings**: select HitMoz and/or Yandex Music; existing markets and run limits remain.
-- **Safety**: auto-publication remains blocked unless ACRCloud identifies the downloaded audio and the returned title/artists match the chart without alternate-version markers. This is a strong catalog match, not a mathematical guarantee that a recording is the original studio master; use manual review for uncertain cases.
-
+- **Audio recognition**: the admin moderation page decodes quarantined audio in the browser, creates a Chromaprint fingerprint with the MIT-licensed `rusty-chromaprint-wasm` package, and queries AcoustID from the authenticated Edge Function. AcoustID matches are metadata evidence, not proof of an original studio master.
+- **Safety**: browser-side AcoustID checks never set `original_version_verified`; automatic publication remains blocked. The scheduled worker does not call a paid recognition provider. The browser check requires CORS-enabled access to the signed B2 preview URL.
 HitMoz parser API endpoints currently documented by its public project:
 - `GET https://bakha.me/hitmoz/top?limit=100`
 - `GET https://bakha.me/hitmoz/search?q=<query>&limit=48`

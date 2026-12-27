@@ -547,12 +547,15 @@ async function saveExternalTrack(
   }
 
   const albumMeta = (chart.raw as any).album || null;
-  const albumTitle = cleanText(albumMeta?.title) || null;
-  const genreName = Array.isArray((chart.raw as any).genres)
-    ? (chart.raw as any).genres.map(cleanText).filter(Boolean).join(", ") || null
-    : null;
-  const yearValue = Number(albumMeta?.year || albumMeta?.releaseYear || 0);
+  const albumTitle = cleanText(albumMeta?.title || albumMeta?.name) || null;
+  const rawGenres = (chart.raw as any).genres;
+  const genreName = Array.isArray(rawGenres)
+    ? rawGenres.map((value: unknown) => typeof value === "string" ? cleanText(value) : cleanText((value as any)?.name)).filter(Boolean).join(", ") || null
+    : cleanText(rawGenres) || null;
+  const yearValue = Number(albumMeta?.year || albumMeta?.releaseYear || albumMeta?.release_date?.slice?.(0, 4) || 0);
   const releaseYear = Number.isInteger(yearValue) && yearValue >= 1900 && yearValue <= 2100 ? yearValue : null;
+  const releaseTypeRaw = cleanText(albumMeta?.type || (chart.raw as any).releaseType).toLowerCase();
+  const isSingle = releaseTypeRaw === "single" || releaseTypeRaw === "сингл";
 
   const metadata = {
     chart_sources: chartSources,
@@ -567,6 +570,23 @@ async function saveExternalTrack(
     title_match: !titleMismatch,
     artist_match: artistMatch,
     duration_delta_seconds: durationDelta,
+    metadata_complete: Boolean(title && artists.length && genreName && releaseYear && (albumTitle || isSingle)),
+    release_type: isSingle ? "single" : albumTitle ? "album" : "unknown",
+    audio_sha256_duplicate_check: "not_configured",
+    audio_fingerprint: "not_configured",
+    version_recognition: "not_configured",
+    auto_publish_blockers: [
+      ...(!audioKey ? ["audio_missing"] : []),
+      ...(!coverKey ? ["cover_missing"] : []),
+      ...(!genreName ? ["genre_missing"] : []),
+      ...(!releaseYear ? ["release_year_missing"] : []),
+      ...(!albumTitle && !isSingle ? ["album_or_single_unconfirmed"] : []),
+      ...(titleMismatch ? ["title_mismatch"] : []),
+      ...(!artistMatch ? ["artist_mismatch"] : []),
+      ...(durationDelta !== null && durationDelta > 3 ? ["duration_mismatch"] : []),
+      ...(suspect ? ["suspected_alternative_version"] : []),
+      ["audio_fingerprint_unavailable", "original_version_unverified"],
+    ],
     auto_publish_blocked: true,
     download_errors: downloadErrors,
   };
@@ -623,8 +643,9 @@ async function saveExternalTrack(
     moderation_reasons: reasons,
     checks,
     detected_metadata: {
-      title, artists, album: albumTitle, genre: genreName,
-      releaseYear, durationSeconds: chart.durationSeconds || audio.durationSeconds,
+      title, artists, album: albumTitle, genre: genreName, releaseYear,
+      releaseType: isSingle ? "single" : albumTitle ? "album" : "unknown",
+      durationSeconds: chart.durationSeconds || audio.durationSeconds,
     },
     audio_key: audioKey,
     cover_key: coverKey,
@@ -683,8 +704,22 @@ async function runMultiSourceDiscovery(settings: Record<string, any>, dryRun: bo
     const key = normalizeExternalKey(candidate.title + " " + candidate.artists.join(" "));
     if (!key) continue;
     const existing = merged.get(key);
-    if (existing) existing.sources.add(candidate.source + ":" + candidate.chartName);
-    else merged.set(key, { chart: candidate, sources: new Set([candidate.source + ":" + candidate.chartName]) });
+    if (existing) {
+      existing.sources.add(candidate.source + ":" + candidate.chartName);
+      // Enrich sparse chart entries with metadata from another chart provider.
+      const currentAlbum = (existing.chart.raw as Record<string, any>).album;
+      const incomingAlbum = (candidate.raw as Record<string, any>).album;
+      const currentGenres = (existing.chart.raw as Record<string, any>).genres;
+      const incomingGenres = (candidate.raw as Record<string, any>).genres;
+      existing.chart.raw = {
+        ...(existing.chart.raw as Record<string, unknown>),
+        ...(incomingAlbum && !currentAlbum ? { album: incomingAlbum } : {}),
+        ...(Array.isArray(incomingGenres) && incomingGenres.length && (!Array.isArray(currentGenres) || !currentGenres.length)
+          ? { genres: incomingGenres } : {}),
+      };
+      if (!existing.chart.coverUrl && candidate.coverUrl) existing.chart.coverUrl = candidate.coverUrl;
+      if (!existing.chart.durationSeconds && candidate.durationSeconds) existing.chart.durationSeconds = candidate.durationSeconds;
+    } else merged.set(key, { chart: candidate, sources: new Set([candidate.source + ":" + candidate.chartName]) });
   }
 
   const candidates = [...merged.values()].sort((a, b) =>

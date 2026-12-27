@@ -1,16 +1,36 @@
-# Blink chart discovery adapters (experimental)
+# Blink discovery: chart-driven sources
 
-This branch adds an isolated adapter module at `supabase/functions/blink-discovery-worker/sources.ts`.
+## Implemented in this branch
 
-## Current state
+- **HitMoz parser API**: reads the daily chart and searches tracks by artist/title. Responses include track IDs, artists, durations, cover URLs, page links, and direct MP3 URLs when the provider exposes them.
+- **Yandex Music Russia chart**: used as a popularity signal. Audio is searched separately through HitMoz; Blink does not try to download from Yandex streams.
+- **Artist watchlist**: searches MACAN, 4К, Баста, Гуф, and Kizaru through the same audio search adapter.
+- **Matching**: normalized title/artist similarity and duration comparison; suspicious version labels reduce the score.
+- **Storage**: matched audio and cover files are placed in B2 quarantine, then a discovered-track row and pending moderation item are created. If DB insertion fails, uploaded B2 objects are rolled back.
+- **Admin settings**: select HitMoz and/or Yandex Music; existing markets and run limits remain.
+- **Safety**: all new items go to manual moderation. Auto-publishing remains disabled.
 
-- Yandex Music Russia chart adapter uses the documented-by-community `GET /landing3/chart/russia` route. This is an unofficial API and may change; a token can be supplied through the function argument if the endpoint requires authorization.
-- Hitmos chart adapter reads the public `/top_charts` page and normalizes track links, titles, artists, durations, and cover URLs where present.
-- Audio-site search adapters for Hitmos, LightAudio, and Hitmo are deliberately fail-closed. Search routes and direct media URL patterns are not yet verified end-to-end. They return only candidates that can be parsed and scored; no audio is downloaded by this module.
-- VK Music has no supported public chart endpoint identified. Do not rely on its private app API; add an adapter only when a stable permitted feed or user-provided export is available.
+HitMoz parser API endpoints currently documented by its public project:
+- `GET https://bakha.me/hitmoz/top?limit=100`
+- `GET https://bakha.me/hitmoz/search?q=<query>&limit=48`
 
-## Integration safety
+The API is a third-party parser, not an official Hitmos/Hitmo API. Its output and mirror domains can change; the adapter validates HTTPS hosts, redirect destinations, MIME types, and file size. The implementation is isolated behind the selected source setting.
 
-The production `blink-discovery-worker` is unchanged. This module is not imported by the live worker and has not been deployed to Supabase. It does not write to Supabase or B2. Existing Audius schedule, settings, database rows, RLS, and moderation queue remain untouched.
+## Not connected yet
 
-Before enabling a provider, add fixture-based tests for its current HTML/JSON response, validate redirect hosts and file MIME/size, verify metadata matching, and test the full B2 quarantine + moderation rollback path. Keep auto-publication disabled.
+- **LightAudio.ru**: the public site is identifiable, but a stable search response and direct audio URL pattern have not yet been verified. No speculative downloader is enabled.
+- **Hitmo.net**: needs a separately verified adapter; do not assume it is the same backend as HitMoz.
+- **VK Music**: no stable public chart endpoint has been verified. Add it when a supported feed or export is available.
+- **Apple Music / Spotify**: chart metadata can be added later; audio must still be found through a separate provider.
+
+## Activation
+
+The existing scheduled worker uses the legacy Audius path when only `audius` is configured. Selecting `hitmoz` or `yandex_music` routes scheduled runs through the new pipeline. The branch does not deploy or alter the live Edge Function automatically.
+
+## Important deployment notes
+
+- The worker entrypoint imports `./sources.ts`; deploy both files together.
+- The storage Edge Function change accepts only `audius`, `hitmoz`, and `yandex_music` source identifiers.
+- No database migration is required; the current discovery and moderation tables are reused.
+- No cron schedule, production setting, existing track, or moderation row is changed by this branch.
+- Test with `trigger: "multi-source-dry-run"` first. It collects and returns candidates without uploading files or inserting discovered tracks.

@@ -35,19 +35,6 @@ The existing scheduled worker uses the legacy Audius path when only `audius` is 
 - Test with `trigger: "multi-source-dry-run"` first. It collects and returns candidates without uploading files or inserting discovered tracks.
 
 
-## ACRCloud configuration
-
-Configure these secrets on the Supabase Edge Function `blink-discovery-worker` before expecting fingerprint checks to pass:
-
-- `ACRCLOUD_HOST` — project host, e.g. `identify-eu-west-1.acrcloud.com` (use the host shown in the ACRCloud console).
-- `ACRCLOUD_ACCESS_KEY`
-- `ACRCLOUD_ACCESS_SECRET`
-
-The function sends an HMAC-SHA1 signed `POST /v1/identify` multipart request with the downloaded audio. The API accepts samples below 5 MB; oversized samples fail closed. ACRCloud account/project and its music-recognition database are external prerequisites and may be paid after any trial. No credentials are committed to Git. Do not put these secrets in the admin webpage or source control.
-
-Even with ACRCloud configured, auto-publication is only eligible when all other checks pass: complete metadata, high source match score, duration within tolerance, cover and audio uploaded, no exact SHA-256 duplicate, and no alternate-version markers. The ACRCloud match does not prove legal ownership or guarantee that a recording is the original studio master.
-
-
 ## Free fingerprint lookup
 
 - Set Supabase Edge Function secret `ACOUSTID_CLIENT_KEY` to the AcoustID application key.

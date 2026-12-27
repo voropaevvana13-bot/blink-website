@@ -231,7 +231,7 @@ async function fetchAudiusFile(path: string): Promise<Response> {
   return response;
 }
 
-async function downloadAudio(track: Record<string, any>): Promise<{ key: string; sha256: string; mode: string }> {
+async function downloadAudio(track: Record<string, any>): Promise<{ key: string; sha256: string; mode: string; bytes: Uint8Array }> {
   const trackId = encodeURIComponent(String(track.id));
   let response = await fetchAudiusFile("/tracks/" + trackId + "/download");
   let type = audioType(response, track);
@@ -262,7 +262,7 @@ async function downloadAudio(track: Record<string, any>): Promise<{ key: string;
     Bucket: BUCKET, Key: key, Body: bytes, ContentType: type.mime,
     ContentLength: bytes.byteLength,
   }));
-  return { key, sha256, mode };
+  return { key, sha256, mode, bytes };
 }
 async function downloadCover(track: Record<string, any>): Promise<string | null> {
   const url = getArtworkUrl(track);
@@ -327,6 +327,7 @@ async function processTrack(
   let coverKey: string | null = null;
   let audioSha256: string | null = null;
   let audioDownloadMode: string | null = null;
+  let downloadedAudioBytes: Uint8Array | null = null;
   const downloadErrors: string[] = [];
 
   try {
@@ -334,6 +335,7 @@ async function processTrack(
     audioKey = audio.key;
     audioSha256 = audio.sha256;
     audioDownloadMode = audio.mode;
+    downloadedAudioBytes = audio.bytes;
   } catch (error) {
     downloadErrors.push(error instanceof Error ? error.message : "Ошибка загрузки аудио.");
     reasons.push("Аудиофайл не удалось поместить в карантин. Его можно загрузить вручную в редакторе.");
@@ -347,11 +349,9 @@ async function processTrack(
     provider: "chromaprint+acoustid", reason: "not_run",
   };
   try {
-    const storedAudio = await s3.send(new (await import("npm:@aws-sdk/client-s3")).GetObjectCommand({
-      Bucket: BUCKET, Key: audioKey,
-    }));
-    const audioBytes = new Uint8Array(await storedAudio.Body!.transformToByteArray());
-    fingerprint = await getUnverifiedFingerprintState(audioBytes, "", audioDownloadMode || "", title, artists);
+    if (downloadedAudioBytes) {
+      fingerprint = await getUnverifiedFingerprintState(downloadedAudioBytes, "", audioDownloadMode || "", title, artists);
+    }
   } catch (error) {
     fingerprint = { configured: true, verified: false, originalVersionVerified: false,
       provider: "chromaprint+acoustid", reason: error instanceof Error ? "recognition_input_failed:" + error.message.slice(0, 160) : "recognition_input_failed" };
@@ -367,6 +367,9 @@ async function processTrack(
   }
 
   const artworkUrl = getArtworkUrl(track);
+  const identifiedTitle = fingerprint.verified && fingerprint.title ? fingerprint.title : title;
+  const identifiedArtists = fingerprint.verified && fingerprint.artists?.length ? fingerprint.artists : artists;
+  const identifiedAlbum = cleanText(track.album?.title || track.album_title) || (fingerprint.verified ? fingerprint.album || null : null);
   const releaseDate = cleanText(track.release_date || track.releaseDate || track.created_at || track.create_date);
   const year = releaseDate ? new Date(releaseDate).getUTCFullYear() : null;
   const releaseYear = year && year >= 1900 && year <= 2100 ? year : null;
@@ -405,9 +408,9 @@ async function processTrack(
       source: "audius",
       source_track_id: trackId,
       source_url: sourceUrl,
-      title,
-      artists,
-      album: cleanText(track.album?.title || track.album_title) || null,
+      title: identifiedTitle,
+      artists: identifiedArtists,
+      album: identifiedAlbum,
       genre: cleanText(track.genre) || null,
       release_year: releaseYear,
       duration_seconds: Number.isFinite(Number(track.duration)) ? Math.max(0, Math.round(Number(track.duration))) : null,
@@ -529,6 +532,10 @@ async function getUnverifiedFingerprintState(
 ): Promise<FingerprintResult> {
   const clientKey = Deno.env.get("ACOUSTID_CLIENT_KEY") || "";
   const userKey = Deno.env.get("ACOUSTID_USER_KEY") || "";
+  if (bytes.byteLength > 40 * 1024 * 1024) {
+    return { configured: true, verified: false, originalVersionVerified: false,
+      provider: "chromaprint+acoustid", reason: "audio_too_large_for_inline_fingerprint" };
+  }
   if (!clientKey) {
     return { configured: false, verified: false, originalVersionVerified: false,
       provider: "chromaprint+acoustid", reason: "acoustid_client_key_missing" };

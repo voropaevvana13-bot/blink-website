@@ -781,7 +781,7 @@ Deno.serve(async (req: Request) => {
     );
     if (authError || valid !== true) return json({ error: "Unauthorized" }, 401);
     const requestBody = await req.json().catch(() => ({}));
-    const manualTest = requestBody?.trigger === "manual-test";
+    const manualTest = ["manual-test", "multi-source-dry-run", "multi-source"].includes(requestBody?.trigger);
 
     const { data: settings, error: settingsError } = await supabase
       .from("blink_discovery_settings").select("*").eq("id", 1).single();
@@ -806,7 +806,7 @@ Deno.serve(async (req: Request) => {
       .select("id").single();
     if (runError || !run) return json({ error: "Could not create discovery run." }, 500);
 
-    if (requestBody?.trigger === "multi-source" || requestBody?.trigger === "multi-source-dry-run") {
+    const configuredSources = Array.isArray(settings.sources) ? settings.sources : [];\n    if (requestBody?.trigger === "multi-source" || requestBody?.trigger === "multi-source-dry-run" || configuredSources.some((source: string) => ["hitmoz", "yandex_music"].includes(source))) {
       try {
         const result = await runMultiSourceDiscovery(settings, requestBody.trigger === "multi-source-dry-run");
         const summary = { source: "multi-source", ...result };

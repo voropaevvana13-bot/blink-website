@@ -396,7 +396,7 @@ Deno.serve(async (req: Request) => {
           : "AcoustID отклонил запрос: " + getText(payload.error?.message || payload.error?.description || "unknown error") }, 502);
       }
       const expected = item.discovered_track as Record<string, any>;
-      const normalize = (v: unknown) => getText(v).toLocaleLowerCase("ru").replace(/[ё]/g, "е").replace(/[^\\p{L}\\p{N}]+/gu, " ").trim();
+      const normalize = (v: unknown) => getText(v).toLocaleLowerCase("ru").replace(/[ё]/g, "е").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
       const expectedTitle = normalize(expected.title);
       const expectedArtists = Array.isArray(expected.artists) ? expected.artists.map(normalize).filter(Boolean) : [];
       const results = Array.isArray(payload.results) ? payload.results : [];

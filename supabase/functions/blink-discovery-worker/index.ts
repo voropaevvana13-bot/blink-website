@@ -792,7 +792,7 @@ Deno.serve(async (req: Request) => {
     const { data: settings, error: settingsError } = await supabase
       .from("blink_discovery_settings").select("*").eq("id", 1).single();
     if (settingsError || !settings) return json({ error: "Discovery settings are unavailable." }, 500);
-    if (settings.enabled !== true) return json({ success: true, skipped: true, reason: "disabled" });
+    if (settings.enabled !== true && requestBody?.trigger !== "multi-source-dry-run") return json({ success: true, skipped: true, reason: "disabled" });
 
     const intervalMinutes = Math.max(60, Number(settings.interval_minutes) || 60);
     const { data: latestRun, error: latestError } = await supabase

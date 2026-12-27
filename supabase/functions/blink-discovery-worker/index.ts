@@ -906,6 +906,16 @@ async function saveExternalTrack(
     }
   }
 
+  // Do not create moderation records that cannot be previewed or reviewed as audio.
+  // A provider page URL is not a playable audio file and must never be used as an audio source.
+  if (!audioKey) {
+    if (coverKey) {
+      try { await deleteAllVersions(coverKey); }
+      catch (cleanupError) { console.error("Orphan cover cleanup failed:", coverKey, cleanupError); }
+    }
+    return { queued: false, downloaded: false, skipped: "audio_download_failed" };
+  }
+
   let exactAudioDuplicateCheck: "clear" | "duplicate" | "check_failed" | "not_checked" = "not_checked";
   if (audioSha256) {
     const hashLookup = await supabase.from("blink_discovered_tracks")

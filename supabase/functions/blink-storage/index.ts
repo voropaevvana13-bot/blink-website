@@ -362,6 +362,77 @@ Deno.serve(async (req: Request) => {
       });
     }
 
+    if (action === "lookup-acoustid-fingerprint") {
+      if (!isAdmin) return response({ error: "Admin access required" }, 403);
+      if (!supabaseAdmin) return response({ error: "Server secret key is not configured" }, 500);
+      const id = getText(body.id);
+      const fingerprint = getText(body.fingerprint);
+      const durationSeconds = Number(body.durationSeconds);
+      if (!id || !fingerprint || fingerprint.length > 200000 || !Number.isSafeInteger(durationSeconds) || durationSeconds < 10 || durationSeconds > 86400 || !/^[A-Za-z0-9+/_=-]+$/.test(fingerprint)) return response({ error: "Invalid fingerprint request" }, 400);
+      const { data: item, error: itemError } = await supabaseAdmin.from("blink_moderation_queue").select("id,checks,discovered_track:blink_discovered_tracks(title,artists)").eq("id", id).eq("status", "pending").maybeSingle();
+      if (itemError || !item || !item.discovered_track) return response({ error: "Moderation item not found" }, 404);
+      const appKey = Deno.env.get("ACOUSTID_CLIENT_KEY") || "";
+      const userKey = Deno.env.get("ACOUSTID_USER_KEY") || "";
+      if (!appKey) return response({ error: "Не задан секрет ACOUSTID_CLIENT_KEY в Supabase." }, 503);
+      const form = new FormData();
+      form.set("duration", String(durationSeconds));
+      form.set("fingerprint", fingerprint);
+      form.set("meta", "recordings,recordingids,releases,releasegroups,tracks,compress");
+      const headers = new Headers({ "Acoustid-App-Key": appKey });
+      if (userKey) headers.set("Acoustid-User-Key", userKey);
+      let payload: Record<string, any>;
+      try {
+        const r = await fetch("https://api.acoustid.org/v2/lookup", { method: "POST", headers, body: form, signal: AbortSignal.timeout(15000) });
+        payload = await r.json().catch(() => ({}));
+        if (!r.ok) return response({ error: "AcoustID HTTP " + r.status }, 502);
+      } catch (error) {
+        console.error("AcoustID lookup failed:", error);
+        return response({ error: "Не удалось связаться с AcoustID." }, 502);
+      }
+      if (payload.status !== "ok") {
+        const code = payload.error?.code;
+        return response({ error: code === 21
+          ? "С 1 января 2027 года AcoustID требует пользовательский ключ. Добавь ACOUSTID_USER_KEY в Secrets Supabase."
+          : "AcoustID отклонил запрос: " + getText(payload.error?.message || payload.error?.description || "unknown error") }, 502);
+      }
+      const expected = item.discovered_track as Record<string, any>;
+      const normalize = (v: unknown) => getText(v).toLocaleLowerCase("ru").replace(/[ё]/g, "е").replace(/[^\\p{L}\\p{N}]+/gu, " ").trim();
+      const expectedTitle = normalize(expected.title);
+      const expectedArtists = Array.isArray(expected.artists) ? expected.artists.map(normalize).filter(Boolean) : [];
+      const results = Array.isArray(payload.results) ? payload.results : [];
+      const matches = results.flatMap((r: Record<string, any>) => (Array.isArray(r.recordings) ? r.recordings : []).map((rec: Record<string, any>) => ({
+        score: Number(r.score) || 0, recordingId: getText(rec.id), title: getText(rec.title),
+        artists: Array.isArray(rec.artists) ? rec.artists.map((a: Record<string, any>) => getText(a.name)).filter(Boolean) : [],
+        releases: Array.isArray(rec.releases) ? rec.releases.map((release: Record<string, any>) => getText(release.title)).filter(Boolean) : [],
+      }))).sort((a: Record<string, any>, b: Record<string, any>) => b.score - a.score);
+      const best = matches[0] || null;
+      const titleMatch = Boolean(best && expectedTitle && normalize(best.title) === expectedTitle);
+      const artistMatch = Boolean(best && expectedArtists.length && expectedArtists.some((artist: string) => best.artists.some((matched: string) => normalize(matched) === artist || normalize(matched).includes(artist) || artist.includes(normalize(matched)))));
+      const metadataMatch = Boolean(best && best.score >= 0.8 && titleMatch && artistMatch);
+      const checkedAt = new Date().toISOString();
+      const oldChecks = item.checks && typeof item.checks === "object" ? item.checks : {};
+      const checks = {
+        ...oldChecks, acoustid_checked_at: checkedAt, acoustid_score: best?.score ?? null,
+        acoustid_recording_id: best?.recordingId || null, acoustid_title: best?.title || null,
+        acoustid_artists: best?.artists || [], acoustid_releases: best?.releases || [],
+        acoustid_title_match: titleMatch, acoustid_artist_match: artistMatch,
+        acoustid_metadata_match: metadataMatch,
+        acoustid_reason: !best ? "no_catalog_match" : !titleMatch ? "recording_title_mismatch" : !artistMatch ? "recording_artist_mismatch" : best.score < 0.8 ? "low_acoustid_score" : "metadata_match_only",
+        audio_fingerprint: metadataMatch ? "matched" : "not_verified",
+        fingerprint_provider: "chromaprint+acoustid",
+        fingerprint_reason: !best ? "acoustid_no_match" : !titleMatch ? "acoustid_title_mismatch" : !artistMatch ? "acoustid_artist_mismatch" : best.score < 0.8 ? "acoustid_low_score" : "acoustid_metadata_match_not_originality_proof",
+        original_version_verified: false, auto_publish_blocked: true
+      };
+      const { error: saveError } = await supabaseAdmin.from("blink_moderation_queue").update({ checks, updated_at: checkedAt }).eq("id", id);
+      if (saveError) {
+        console.error("Could not save AcoustID result:", saveError);
+        return response({ error: "Не удалось сохранить результат проверки." }, 500);
+      }
+      return response({ success: true, matched: metadataMatch, match: best, message: metadataMatch
+        ? "Метаданные совпали. Это не доказывает оригинальность версии; автопубликация заблокирована."
+        : "Совпадение не подтверждено: нужна ручная проверка." });
+    }
+
     if (action === "list-moderation-queue") {
       if (!isAdmin) return response({ error: "Admin access required" }, 403);
       if (!supabaseAdmin) return response({ error: "Server secret key is not configured" }, 500);

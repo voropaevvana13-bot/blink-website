@@ -193,6 +193,7 @@ function isAllowedAudiusContentHost(hostname: string): boolean {
     ".rickyrombo.com",
     ".soundmaxx.xyz",
     ".monophonic.digital",
+    ".r2.cloudflarestorage.com",
   ];
   return host === "audius.co" || trustedSuffixes.some((suffix) => host.endsWith(suffix));
 }

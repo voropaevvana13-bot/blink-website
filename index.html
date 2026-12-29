@@ -854,7 +854,7 @@ async function loadDiscoveryState() {
   if (runs) runs.innerHTML = '<div class="admin-empty">Автоматический поиск отключён. Добавляй новые треки вручную.</div>';
   const lastRun = document.getElementById("stat-last-run");
   if (lastRun) lastRun.textContent = "Отключён";
-
+}
 
 async function loadModerationQueue() {
   if (!adminAccessToken) return;

@@ -475,14 +475,14 @@ footer {
 
     <div id="admin-panel" class="admin-card admin-dashboard" hidden>
       <div class="admin-panel-top">
-        <div><h3>Панель администратора</h3><p class="admin-muted">Управление каталогом, автосборщиком и модерацией Blink.</p></div>
+        <div><h3>Панель администратора</h3><p class="admin-muted">Управление музыкальным каталогом Blink. Новые композиции добавляются вручную.</p></div>
         <button id="logout-button" class="button secondary" type="button">Выйти</button>
       </div>
       <p id="b2-connection-status" class="admin-muted" role="status" aria-live="polite"></p>
 
       <div class="admin-tabs" role="tablist" aria-label="Разделы панели администратора">
         <button class="admin-tab active" type="button" data-admin-tab="overview">Обзор</button>
-        <button class="admin-tab" type="button" data-admin-tab="discovery">Автосборщик</button>
+        
         <button class="admin-tab" type="button" data-admin-tab="moderation">Модерация <span id="moderation-tab-count">0</span></button>
         <button class="admin-tab" type="button" data-admin-tab="tracks">Недавно добавленные</button>
         <button class="admin-tab" type="button" data-admin-tab="manual">Добавить трек</button>
@@ -492,14 +492,14 @@ footer {
         <div class="admin-stats">
           <div class="admin-stat"><span>Треков в каталоге</span><strong id="stat-track-count">—</strong></div>
           <div class="admin-stat"><span>Ожидают проверки</span><strong id="stat-pending-count">—</strong></div>
-          <div class="admin-stat"><span>Последний запуск</span><strong id="stat-last-run">—</strong></div>
+          <div class="admin-stat"><span>Автосборщик</span><strong id="stat-last-run">Отключён</strong></div>
         </div>
         <div class="admin-card-inner">
           <h3>Состояние системы</h3>
           <div class="admin-status-row"><span>База данных и каталог</span><strong id="status-database" class="status-value">Проверка...</strong></div>
           <div class="admin-status-row"><span>Хранилище B2</span><strong id="status-storage" class="status-value">Проверка...</strong></div>
-          <div class="admin-status-row"><span>Автосборщик</span><strong id="status-worker" class="status-value status-warning">Не подключён</strong></div>
-          <p class="admin-muted">Автоматический поиск пока не запускается. Сначала подключим обработчик аудио и проверим полный цикл, чтобы в каталог не попадали непроверенные файлы.</p>
+          <div class="admin-status-row"><span>Автоматический поиск музыки</span><strong id="status-worker" class="status-value status-warning">Отключён</strong></div>
+          <p class="admin-muted">Автоматический поиск и загрузка отключены. Добавляй композиции вручную через раздел «Добавить трек».</p>
         </div>
         <div class="admin-card-inner">
           <div class="admin-subhead"><h3>Последние публикации</h3><button class="button secondary small-button" type="button" data-open-admin-tab="tracks">Открыть список</button></div>
@@ -838,39 +838,23 @@ async function loadAdminTracks() {
 }
 
 async function loadDiscoveryState() {
-  if (!adminAccessToken) return;
-  try {
-    const result = await callStorage("get-discovery-state", {}, adminAccessToken);
-    const settings = result.settings || {};
-    document.getElementById("discovery-enabled").checked = settings.enabled === true;
-    document.getElementById("discovery-interval").value = String(settings.interval_minutes || 60);
-    document.getElementById("discovery-limit").value = String(settings.max_candidates_per_run || 20);
-    document.getElementById("market-ru").checked = (settings.markets || ["ru","global"]).includes("ru");
-    document.getElementById("market-global").checked = (settings.markets || ["ru","global"]).includes("global");
-    document.getElementById("discovery-auto-publish").checked = false;
-    document.getElementById("stat-pending-count").textContent = String(result.pendingCount || 0);
-    const isActive = result.schedulerActive === true && settings.enabled === true;
-    const workerStatus = document.getElementById("status-worker");
-    workerStatus.textContent = result.workerConfigured
-      ? (isActive ? "Включён · каждый час" : "Подключён · пауза")
-      : "Не подключён";
-    workerStatus.className = isActive ? "status-value" : "status-value status-warning";
-    const discoveryBadge = document.getElementById("discovery-status");
-    if (discoveryBadge) {
-      discoveryBadge.textContent = isActive ? "Работает" : "Пауза";
-      discoveryBadge.className = isActive ? "status-pill" : "status-pill status-warning";
-    }
-    const runs = document.getElementById("discovery-runs");
-    runs.innerHTML = (result.runs || []).length
-      ? result.runs.map((run) => `<div class="admin-run"><span>${escapeHtml(formatAdminDate(run.started_at))} · ${escapeHtml(run.status)}</span><span>Найдено: ${Number(run.discovered_count || 0)} · Скачано: ${Number(run.downloaded_count || 0)} · В очереди: ${Number(run.queued_count || 0)}</span></div>`).join("")
-      : '<div class="admin-empty">Первые результаты появятся после очередного часового цикла.</div>';
-    const lastRun = document.getElementById("stat-last-run");
-    if (lastRun) lastRun.textContent = result.runs?.[0]?.started_at ? formatAdminDate(result.runs[0].started_at) : "Нет запусков";
-
-  } catch (error) {
-    adminMessage("discovery-settings-message", error.message || "Не удалось загрузить настройки.", "error");
+  const workerStatus = document.getElementById("status-worker");
+  if (workerStatus) {
+    workerStatus.textContent = "Отключён";
+    workerStatus.className = "status-value status-warning";
   }
-}
+  const discoveryBadge = document.getElementById("discovery-status");
+  if (discoveryBadge) {
+    discoveryBadge.textContent = "Отключён";
+    discoveryBadge.className = "status-pill status-warning";
+  }
+  const enabled = document.getElementById("discovery-enabled");
+  if (enabled) enabled.checked = false;
+  const runs = document.getElementById("discovery-runs");
+  if (runs) runs.innerHTML = '<div class="admin-empty">Автоматический поиск отключён. Добавляй новые треки вручную.</div>';
+  const lastRun = document.getElementById("stat-last-run");
+  if (lastRun) lastRun.textContent = "Отключён";
+
 
 async function loadModerationQueue() {
   if (!adminAccessToken) return;

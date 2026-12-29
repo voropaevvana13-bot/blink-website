@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="theme-color" content="#090909">
-<meta name="description" content="Blink — твой музыкальный мир.">
+<meta name="description" content="Blink — музыкальный каталог и плеер. Слушай музыку, создавай коллекцию и добавляй треки вручную.">
 <title>Blink — Music Player</title>
 
 <!-- Фирменная иконка Blink во вкладке браузера -->
@@ -492,7 +492,7 @@ footer {
         <div class="admin-stats">
           <div class="admin-stat"><span>Треков в каталоге</span><strong id="stat-track-count">—</strong></div>
           <div class="admin-stat"><span>Ожидают проверки</span><strong id="stat-pending-count">—</strong></div>
-          <div class="admin-stat"><span>Автосборщик</span><strong id="stat-last-run">Отключён</strong></div>
+          <div class="admin-stat"><span>Добавление музыки</span><strong>Вручную</strong></div>
         </div>
         <div class="admin-card-inner">
           <h3>Состояние системы</h3>
@@ -507,45 +507,6 @@ footer {
         </div>
       </section>
 
-      <section id="admin-view-discovery" class="admin-view" hidden>
-        <div class="admin-card-inner">
-          <div class="admin-subhead"><div><h3>Автономный сборщик Blink</h3><p class="admin-muted">Русская и зарубежная музыка. Смешанный поиск новинок и популярных треков.</p></div><span id="discovery-status" class="status-pill status-warning">Пауза</span></div>
-          <p class="admin-notice">Сборщик подключён к Audius и запускается ежечасно. Он просматривает смешанную выборку новинок и трендов и сохраняет до 5 треков за цикл; аудиофайлы попадают в закрытый B2-карантин. Все найденные композиции пока отправляются на ручную модерацию: автоматическое распознавание оригинальности ещё не подключено, поэтому автопубликация заблокирована.</p>
-          <form id="discovery-settings-form" class="admin-form">
-            <label class="admin-checkbox"><input id="discovery-enabled" type="checkbox" checked> Включить автоматический сбор музыки</label>
-            <div class="admin-grid">
-              <label>Интервал поиска
-                <select id="discovery-interval">
-                  <option value="60">Каждый час</option>
-                  <option value="120">Раз в 2 часа</option>
-                  <option value="360">Раз в 6 часов</option>
-                  <option value="720">Раз в 12 часов</option>
-                  <option value="1440">Раз в сутки</option>
-                </select>
-              </label>
-              <label>Треков для очереди за один запуск
-                <select id="discovery-limit">
-                  <option value="1">1</option>
-                  <option value="3">3</option>
-                  <option value="5" selected>5</option>
-                </select>
-              </label>
-            </div>
-            <fieldset class="admin-checks">
-              <legend>Музыкальные направления</legend>
-              <label><input id="market-ru" type="checkbox" checked> Русская музыка</label>
-              <label><input id="market-global" type="checkbox" checked> Зарубежная музыка</label>
-            </fieldset>
-            <label class="admin-checkbox"><input id="discovery-auto-publish" type="checkbox" disabled> Автоматическая публикация — выключена до подключения распознавания оригинальности</label>
-            <button class="button primary" id="save-discovery-settings" type="submit">Сохранить настройки</button>
-            <p id="discovery-settings-message" class="admin-message" role="status" aria-live="polite"></p>
-          </form>
-        </div>
-        <div class="admin-card-inner">
-          <h3>История запусков</h3>
-          <div id="discovery-runs" class="admin-run-list"><p class="admin-muted">Запусков пока нет.</p></div>
-        </div>
-      </section>
 
       <section id="admin-view-moderation" class="admin-view" hidden>
         <div class="admin-subhead"><div><h3>Очередь модерации</h3><p class="admin-muted">Любое сомнение или несоответствие — только на ручное решение.</p></div><button id="refresh-moderation" class="button secondary small-button" type="button">Обновить</button></div>
@@ -1519,30 +1480,7 @@ document.getElementById("edit-track-modal").addEventListener("click", (event) =>
   if (event.target.id === "edit-track-modal") closeTrackEditor();
 });
 
-document.getElementById("discovery-settings-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const button = document.getElementById("save-discovery-settings");
-  button.disabled = true;
-  adminMessage("discovery-settings-message", "Сохраняю настройки...");
-  try {
-    const markets = [];
-    if (document.getElementById("market-ru").checked) markets.push("ru");
-    if (document.getElementById("market-global").checked) markets.push("global");
-    const result = await callStorage("save-discovery-settings", {
-      enabled: document.getElementById("discovery-enabled").checked,
-      intervalMinutes: Number(document.getElementById("discovery-interval").value),
-      maxCandidatesPerRun: Number(document.getElementById("discovery-limit").value),
-      markets,
-      autoPublish: false
-    }, adminAccessToken);
-    adminMessage("discovery-settings-message", result.message || "Настройки сохранены.", "success");
-    await loadDiscoveryState();
-  } catch (error) {
-    adminMessage("discovery-settings-message", error.message || "Не удалось сохранить настройки.", "error");
-  } finally {
-    button.disabled = false;
-  }
-});
+
 
 function readAudioDuration(file) {
   return new Promise((resolve) => {
